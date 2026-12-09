@@ -1,14 +1,28 @@
 
+
 import requests
 import pandas as pd
 from datetime import datetime, timezone
 
-URL = "https://biquote.io/api/XAUUSD/ohlc"
+BASE_URL = "https://biquote.io/api/XAUUSD/ohlc"
+
+# تنظیمات مدیریت ریسک آزمایشی
+ATR_PERIOD = 14
+STOP_ATR_MULTIPLIER = 1.5
+RISK_REWARD = 2.0
+
+# حداکثر عمر مجاز آخرین کندل بسته‌شده
+MAX_AGE_MINUTES = {
+    "4h": 480,
+    "1h": 120,
+    "15m": 40
+}
+
 
 def get_analysis(interval):
     response = requests.get(
-        URL,
-        params={"interval": interval, "limit": 100},
+        BASE_URL,
+        params={"interval": interval, "limit": 120},
         timeout=30
     )
     response.raise_for_status()
@@ -23,13 +37,47 @@ def get_analysis(interval):
         raise ValueError(f"Not enough closed candles: {interval}")
 
     df = pd.DataFrame(candles)
+
+    required = ["openTime", "high", "low", "close"]
+    for column in required:
+        if column not in df.columns:
+            raise ValueError(f"Missing column: {column}")
+
+    df["openTime"] = pd.to_datetime(
+        df["openTime"], utc=True, errors="coerce"
+    )
+
+    for column in ["high", "low", "close"]:
+        df[column] = pd.to_numeric(
+            df[column], errors="coerce"
+        )
+
+    df = df.dropna(subset=required)
     df = df.sort_values("openTime").reset_index(drop=True)
 
-    close = df["close"].astype(float)
+    if len(df) < 60:
+        raise ValueError(f"Not enough valid candles: {interval}")
 
-    df["EMA20"] = close.ewm(span=20, adjust=False).mean()
-    df["EMA50"] = close.ewm(span=50, adjust=False).mean()
+    now = datetime.now(timezone.utc)
+    last_time = df.iloc[-1]["openTime"]
+    age_minutes = (now - last_time.to_pydatetime()).total_seconds() / 60
 
+    if age_minutes < -2 or age_minutes > MAX_AGE_MINUTES[interval]:
+        raise ValueError(
+            f"Stale candle data: {interval}, age={age_minutes:.1f} minutes"
+        )
+
+    close = df["close"]
+
+    df["EMA20"] = close.ewm(
+        span=20, adjust=False
+    ).mean()
+
+    df["EMA50"] = close.ewm(
+        span=50, adjust=False
+    ).mean()
+
+    # RSI 14
     change = close.diff()
     gain = change.clip(lower=0)
     loss = -change.clip(upper=0)
@@ -45,10 +93,33 @@ def get_analysis(interval):
     rs = avg_gain / avg_loss
     df["RSI"] = 100 - (100 / (1 + rs))
 
-    return df.iloc[-1]
+    # ATR 14
+    previous_close = close.shift(1)
+
+    tr1 = df["high"] - df["low"]
+    tr2 = (df["high"] - previous_close).abs()
+    tr3 = (df["low"] - previous_close).abs()
+
+    true_range = pd.concat(
+        [tr1, tr2, tr3], axis=1
+    ).max(axis=1)
+
+    df["ATR"] = true_range.ewm(
+        alpha=1/ATR_PERIOD,
+        adjust=False,
+        min_periods=ATR_PERIOD
+    ).mean()
+
+    last = df.iloc[-1]
+
+    if pd.isna(last["RSI"]) or pd.isna(last["ATR"]):
+        raise ValueError(f"Indicators not ready: {interval}")
+
+    return last
+
 
 def main():
-    print("========== GOLD AI ==========")
+    print("========== GOLD AI PRO ==========")
     print("UTC:", datetime.now(timezone.utc).isoformat())
 
     h4 = get_analysis("4h")
@@ -69,19 +140,63 @@ def main():
         and 30 < m15["RSI"] < 50
     )
 
-    print("4H:", round(h4["close"], 3))
-    print("1H:", round(h1["close"], 3))
-    print("15m:", round(m15["close"], 3))
-    print("RSI:", round(m15["RSI"], 2))
+    print("\n--- MARKET ANALYSIS ---")
+    print("4H close:", round(float(h4["close"]), 3))
+    print("1H close:", round(float(h1["close"]), 3))
+    print("15m close:", round(float(m15["close"]), 3))
+    print("15m RSI:", round(float(m15["RSI"]), 2))
+    print("15m ATR:", round(float(m15["ATR"]), 3))
+
+    print("\n--- DECISION ---")
 
     if buy:
-        print("DECISION: BUY - آزمایشی")
+        decision = "BUY"
     elif sell:
-        print("DECISION: SELL - آزمایشی")
+        decision = "SELL"
     else:
-        print("DECISION: NO TRADE")
+        decision = "NO TRADE"
 
-    print("آزمایشی است؛ برای معامله واقعی استفاده نکن.")
+    print("DECISION:", decision)
+
+    if decision == "NO TRADE":
+        print("No valid trading setup.")
+        print("No entry, stop loss or take profit.")
+    else:
+        # قیمت مرجع آخرین کندل بسته‌شده ۱۵ دقیقه‌ای
+        entry = float(m15["close"])
+
+        # فاصله حد ضرر بر اساس ATR
+        risk_distance = float(m15["ATR"]) * STOP_ATR_MULTIPLIER
+
+        if risk_distance <= 0:
+            raise ValueError("Invalid risk distance")
+
+        reward_distance = risk_distance * RISK_REWARD
+
+        if decision == "BUY":
+            stop_loss = entry - risk_distance
+            take_profit = entry + reward_distance
+        else:
+            stop_loss = entry + risk_distance
+            take_profit = entry - reward_distance
+
+        print("\n--- EXPERIMENTAL TRADE PLAN ---")
+        print("Direction:", decision)
+        print("ENTRY REFERENCE:", round(entry, 3))
+        print("STOP LOSS:", round(stop_loss, 3))
+        print("TAKE PROFIT:", round(take_profit, 3))
+        print("RISK DISTANCE:", round(risk_distance, 3))
+        print("REWARD DISTANCE:", round(reward_distance, 3))
+        print("RISK / REWARD: 1 : 2")
+
+        print("\nIMPORTANT:")
+        print("Entry is based on the last closed 15m candle.")
+        print("It is NOT a live executable price.")
+        print("Compare with HivaEx before any decision.")
+
+    print("\nExperimental system only.")
+    print("Do not use these signals for real trading.")
+
 
 if __name__ == "__main__":
     main()
