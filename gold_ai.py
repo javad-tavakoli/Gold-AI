@@ -125,7 +125,9 @@ def main():
     h4 = get_analysis("4h")
     h1 = get_analysis("1h")
     m15 = get_analysis("15m")
-
+    print("4H candle time:", h4["openTime"])
+    print("1H candle time:", h1["openTime"])
+    print("15M candle time:", m15["openTime"])
     buy = (
         h4["close"] > h4["EMA20"] > h4["EMA50"]
         and h1["close"] > h1["EMA20"] > h1["EMA50"]
