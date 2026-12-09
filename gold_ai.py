@@ -1,27 +1,24 @@
 
-
 import requests
 import pandas as pd
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
-BASE_URL = "https://biquote.io/api/XAUUSD/ohlc"
+URL = "https://biquote.io/api/XAUUSD/ohlc"
 
-# تنظیمات مدیریت ریسک آزمایشی
-ATR_PERIOD = 14
-STOP_ATR_MULTIPLIER = 1.5
+ATR_MULTIPLIER = 1.5
 RISK_REWARD = 2.0
+LOOKBACK = 20
 
-# حداکثر عمر مجاز آخرین کندل بسته‌شده
-MAX_AGE_MINUTES = {
-    "4h": 480,
-    "1h": 120,
-    "15m": 40
+INTERVAL_SETTINGS = {
+    "4h": {"duration": 240, "max_delay": 90},
+    "1h": {"duration": 60, "max_delay": 45},
+    "15m": {"duration": 15, "max_delay": 25}
 }
 
 
 def get_analysis(interval):
     response = requests.get(
-        BASE_URL,
+        URL,
         params={"interval": interval, "limit": 120},
         timeout=30
     )
@@ -33,42 +30,45 @@ def get_analysis(interval):
         if not c.get("isOpen", False)
     ]
 
-    if len(candles) < 60:
-        raise ValueError(f"Not enough closed candles: {interval}")
-
     df = pd.DataFrame(candles)
 
-    required = ["openTime", "high", "low", "close"]
-    for column in required:
-        if column not in df.columns:
-            raise ValueError(f"Missing column: {column}")
+    required = ["openTime", "open", "high", "low", "close"]
+
+    for col in required:
+        if col not in df.columns:
+            raise ValueError(f"Missing column: {col}")
 
     df["openTime"] = pd.to_datetime(
         df["openTime"], utc=True, errors="coerce"
     )
 
-    for column in ["high", "low", "close"]:
-        df[column] = pd.to_numeric(
-            df[column], errors="coerce"
-        )
+    for col in ["open", "high", "low", "close"]:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
 
     df = df.dropna(subset=required)
     df = df.sort_values("openTime").reset_index(drop=True)
 
     if len(df) < 60:
-        raise ValueError(f"Not enough valid candles: {interval}")
+        raise ValueError(f"Not enough candles: {interval}")
 
+    # Check freshness using candle closing time
     now = datetime.now(timezone.utc)
-    last_time = df.iloc[-1]["openTime"]
-    age_minutes = (now - last_time.to_pydatetime()).total_seconds() / 60
+    duration = INTERVAL_SETTINGS[interval]["duration"]
+    max_delay = INTERVAL_SETTINGS[interval]["max_delay"]
 
-    if age_minutes < -2 or age_minutes > MAX_AGE_MINUTES[interval]:
+    last_open = df.iloc[-1]["openTime"].to_pydatetime()
+    candle_close_time = last_open + timedelta(minutes=duration)
+
+    delay = (now - candle_close_time).total_seconds() / 60
+
+    if delay < -2 or delay > max_delay:
         raise ValueError(
-            f"Stale candle data: {interval}, age={age_minutes:.1f} minutes"
+            f"Stale data: {interval}, delay={delay:.1f} minutes"
         )
 
     close = df["close"]
 
+    # EMA
     df["EMA20"] = close.ewm(
         span=20, adjust=False
     ).mean()
@@ -105,17 +105,28 @@ def get_analysis(interval):
     ).max(axis=1)
 
     df["ATR"] = true_range.ewm(
-        alpha=1/ATR_PERIOD,
-        adjust=False,
-        min_periods=ATR_PERIOD
+        alpha=1/14, adjust=False, min_periods=14
     ).mean()
 
     last = df.iloc[-1]
+    previous = df.iloc[-2]
 
     if pd.isna(last["RSI"]) or pd.isna(last["ATR"]):
-        raise ValueError(f"Indicators not ready: {interval}")
+        raise ValueError(f"Indicators unavailable: {interval}")
 
-    return last
+    # Support and resistance from previous 20 candles
+    history = df.iloc[-(LOOKBACK + 1):-1]
+
+    support = float(history["low"].min())
+    resistance = float(history["high"].max())
+
+    return {
+        "last": last,
+        "previous": previous,
+        "support": support,
+        "resistance": resistance,
+        "delay": delay
+    }
 
 
 def main():
@@ -125,29 +136,100 @@ def main():
     h4 = get_analysis("4h")
     h1 = get_analysis("1h")
     m15 = get_analysis("15m")
-    print("4H candle time:", h4["openTime"])
-    print("1H candle time:", h1["openTime"])
-    print("15M candle time:", m15["openTime"])
+
+    a = h4["last"]
+    b = h1["last"]
+    c = m15["last"]
+    prev = m15["previous"]
+
+    print("\n--- CANDLE TIMES ---")
+    print("4H:", a["openTime"])
+    print("1H:", b["openTime"])
+    print("15M:", c["openTime"])
+
+    print("\n--- MARKET PRICES ---")
+    print("4H:", round(float(a["close"]), 3))
+    print("1H:", round(float(b["close"]), 3))
+    print("15M:", round(float(c["close"]), 3))
+
+    # Flag identical prices for inspection
+    prices = [
+        float(a["close"]),
+        float(b["close"]),
+        float(c["close"])
+    ]
+
+    if max(prices) - min(prices) < 0.001:
+        print("WARNING: All timeframe closing prices are identical.")
+
+    print("\n--- INDICATORS ---")
+    print("15M RSI:", round(float(c["RSI"]), 2))
+    print("15M ATR:", round(float(c["ATR"]), 3))
+    print("Support:", round(m15["support"], 3))
+    print("Resistance:", round(m15["resistance"], 3))
+
+    # Multi-timeframe trends
+    up4 = a["close"] > a["EMA20"] > a["EMA50"]
+    up1 = b["close"] > b["EMA20"] > b["EMA50"]
+    up15 = c["close"] > c["EMA20"] > c["EMA50"]
+
+    down4 = a["close"] < a["EMA20"] < a["EMA50"]
+    down1 = b["close"] < b["EMA20"] < b["EMA50"]
+    down15 = c["close"] < c["EMA20"] < c["EMA50"]
+
+    # 15-minute candle confirmation
+    bullish_candle = (
+        c["close"] > c["open"]
+        and c["close"] > prev["close"]
+    )
+
+    bearish_candle = (
+        c["close"] < c["open"]
+        and c["close"] < prev["close"]
+    )
+
+    entry = float(c["close"])
+    atr = float(c["ATR"])
+    risk_distance = atr * ATR_MULTIPLIER
+    reward_distance = risk_distance * RISK_REWARD
+
+    if risk_distance <= 0:
+        raise ValueError("Invalid ATR risk distance")
+
+    # Check available room before nearby resistance/support
+    resistance = m15["resistance"]
+    support = m15["support"]
+
+    room_up = (
+        float("inf") if resistance <= entry
+        else resistance - entry
+    )
+
+    room_down = (
+        float("inf") if support >= entry
+        else entry - support
+    )
+
     buy = (
-        h4["close"] > h4["EMA20"] > h4["EMA50"]
-        and h1["close"] > h1["EMA20"] > h1["EMA50"]
-        and m15["close"] > m15["EMA20"] > m15["EMA50"]
-        and 50 < m15["RSI"] < 70
+        up4 and up1 and up15
+        and 50 < c["RSI"] < 68
+        and bullish_candle
+        and room_up >= reward_distance
     )
 
     sell = (
-        h4["close"] < h4["EMA20"] < h4["EMA50"]
-        and h1["close"] < h1["EMA20"] < h1["EMA50"]
-        and m15["close"] < m15["EMA20"] < m15["EMA50"]
-        and 30 < m15["RSI"] < 50
+        down4 and down1 and down15
+        and 32 < c["RSI"] < 50
+        and bearish_candle
+        and room_down >= reward_distance
     )
 
-    print("\n--- MARKET ANALYSIS ---")
-    print("4H close:", round(float(h4["close"]), 3))
-    print("1H close:", round(float(h1["close"]), 3))
-    print("15m close:", round(float(m15["close"]), 3))
-    print("15m RSI:", round(float(m15["RSI"]), 2))
-    print("15m ATR:", round(float(m15["ATR"]), 3))
+    print("\n--- CONFIRMATION ---")
+    print("4H uptrend:", up4)
+    print("1H uptrend:", up1)
+    print("15M uptrend:", up15)
+    print("Bullish candle:", bullish_candle)
+    print("Bearish candle:", bearish_candle)
 
     print("\n--- DECISION ---")
 
@@ -161,44 +243,38 @@ def main():
     print("DECISION:", decision)
 
     if decision == "NO TRADE":
-        print("No valid trading setup.")
+        print("Conditions are not fully confirmed.")
         print("No entry, stop loss or take profit.")
+        return
+
+    if decision == "BUY":
+        stop_loss = entry - risk_distance
+        take_profit = entry + reward_distance
     else:
-        # قیمت مرجع آخرین کندل بسته‌شده ۱۵ دقیقه‌ای
-        entry = float(m15["close"])
+        stop_loss = entry + risk_distance
+        take_profit = entry - reward_distance
 
-        # فاصله حد ضرر بر اساس ATR
-        risk_distance = float(m15["ATR"]) * STOP_ATR_MULTIPLIER
+    print("\n--- EXPERIMENTAL TRADE PLAN ---")
+    print("Direction:", decision)
+    print("ENTRY REFERENCE:", round(entry, 3))
+    print("STOP LOSS:", round(stop_loss, 3))
+    print("TAKE PROFIT:", round(take_profit, 3))
+    print("Risk distance:", round(risk_distance, 3))
+    print("Reward distance:", round(reward_distance, 3))
+    print("Risk / Reward: 1 : 2")
 
-        if risk_distance <= 0:
-            raise ValueError("Invalid risk distance")
-
-        reward_distance = risk_distance * RISK_REWARD
-
-        if decision == "BUY":
-            stop_loss = entry - risk_distance
-            take_profit = entry + reward_distance
-        else:
-            stop_loss = entry + risk_distance
-            take_profit = entry - reward_distance
-
-        print("\n--- EXPERIMENTAL TRADE PLAN ---")
-        print("Direction:", decision)
-        print("ENTRY REFERENCE:", round(entry, 3))
-        print("STOP LOSS:", round(stop_loss, 3))
-        print("TAKE PROFIT:", round(take_profit, 3))
-        print("RISK DISTANCE:", round(risk_distance, 3))
-        print("REWARD DISTANCE:", round(reward_distance, 3))
-        print("RISK / REWARD: 1 : 2")
-
-        print("\nIMPORTANT:")
-        print("Entry is based on the last closed 15m candle.")
-        print("It is NOT a live executable price.")
-        print("Compare with HivaEx before any decision.")
-
-    print("\nExperimental system only.")
-    print("Do not use these signals for real trading.")
+    print("\nIMPORTANT:")
+    print("Entry is the last closed 15m candle price.")
+    print("It is not a live executable price.")
+    print("Check HivaEx price and spread separately.")
+    print("Experimental system only.")
+    print("Do not use for real trading.")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as error:
+        print("\nGOLD AI ERROR:")
+        print(str(error))
+        raise
