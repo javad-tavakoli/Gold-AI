@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111827">
+  <title>Gold AI | اعلان‌ها</title>
+  <link rel="manifest" href="./manifest.json">
+  <style>
+    body{font-family:Tahoma,Arial,sans-serif;max-width:680px;margin:32px auto;padding:0 16px;background:#f8fafc;color:#111827}
+    main{background:white;border:1px solid #e5e7eb;border-radius:14px;padding:22px}
+    button{padding:12px 18px;border:0;border-radius:9px;background:#1d4ed8;color:white;font-size:16px}
+    #status{line-height:1.9;white-space:pre-wrap;margin:16px 0}
+    textarea{width:100%;min-height:110px;direction:ltr;box-sizing:border-box}
+  </style>
+</head>
+<body>
+<main>
+  <h2>Gold AI – فعال‌سازی اعلان Chrome</h2>
+  <p>این صفحه را روی هر دستگاهی که می‌خواهید اعلان BUY و SELL بگیرد، جداگانه باز کنید.</p>
+  <button id="enable">فعال‌کردن اعلان‌ها</button>
+  <div id="status">برای شروع، دکمه را بزنید.</div>
+  <p>شناسه دستگاه (FCM Token):</p>
+  <textarea id="token" readonly placeholder="پس از فعال‌سازی، شناسه اینجا نمایش داده می‌شود."></textarea>
+  <button id="copy" type="button">کپی شناسه دستگاه</button>
+  <p><small>این نسخه فقط ثبت اجازه اعلان و دریافت شناسه دستگاه را انجام می‌دهد. ارسال واقعی هشدارها پس از اتصال بخش امن سرور فعال می‌شود.</small></p>
+</main>
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+  import { getMessaging, getToken, isSupported } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-messaging.js";
+  import { firebaseConfig, vapidKey } from "./firebase-config.js";
+
+  const statusEl = document.getElementById("status");
+  const tokenEl = document.getElementById("token");
+
+  document.getElementById("enable").addEventListener("click", async () => {
+    try {
+      statusEl.textContent = "در حال بررسی مرورگر...";
+      if (!("serviceWorker" in navigator) || !("Notification" in window)) {
+        throw new Error("این مرورگر از اعلان وب پشتیبانی نمی‌کند.");
+      }
+      if (!(await isSupported())) {
+        throw new Error("Firebase Messaging در این مرورگر پشتیبانی نمی‌شود.");
+      }
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted") throw new Error("اجازه اعلان داده نشد.");
+      const registration = await navigator.serviceWorker.register("./firebase-messaging-sw.js");
+      const app = initializeApp(firebaseConfig);
+      const messaging = getMessaging(app);
+      const token = await getToken(messaging, { vapidKey, serviceWorkerRegistration: registration });
+      if (!token) throw new Error("شناسه دستگاه دریافت نشد؛ صفحه را دوباره باز کنید.");
+      tokenEl.value = token;
+      statusEl.textContent = "اعلان‌ها مجاز شدند و شناسه دستگاه ساخته شد. ارسال هشدارهای Gold AI در مرحله بعد به سرور متصل می‌شود.";
+    } catch (e) {
+      statusEl.textContent = "خطا: " + (e?.message || String(e));
+    }
+  });
+
+  document.getElementById("copy").addEventListener("click", async () => {
+    if (!tokenEl.value) { statusEl.textContent = "ابتدا اعلان‌ها را فعال کنید."; return; }
+    await navigator.clipboard.writeText(tokenEl.value);
+    statusEl.textContent = "شناسه دستگاه کپی شد.";
+  });
+</script>
+</body>
+</html>
