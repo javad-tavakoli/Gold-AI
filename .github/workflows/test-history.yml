@@ -1,24 +1,31 @@
 
-name: Test Historical Gold Data
+import requests
+import pandas as pd
 
-on:
-  workflow_dispatch:
+url = "https://biquote.io/api/XAUUSD/ohlc"
 
-jobs:
-  test-history:
-    runs-on: ubuntu-latest
+params = {
+    "interval": "15m",
+    "from": "2026-12-13T00:00:00Z",
+    "to": "2026-12-14T00:00:00Z",
+    "limit": 192
+}
 
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+response = requests.get(url, params=params, timeout=30)
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
+print("HTTP:", response.status_code)
+response.raise_for_status()
 
-      - name: Install dependencies
-        run: pip install requests pandas
+data = response.json()
+bars = data.get("bars", [])
 
-      - name: Test historical data
-        run: python test_history.py
+print("Candles received:", len(bars))
+
+if bars:
+    df = pd.DataFrame(bars)
+    print("Oldest:", df["openTime"].min())
+    print("Newest:", df["openTime"].max())
+    print(df.head(3))
+else:
+    print("No candles returned for this date range.")
+    print("API response:", data)
