@@ -23,7 +23,7 @@ def collect_timeframe(name, interval):
         API_URL,
         params={
             "interval": interval,
-            "limit": 1000
+            "limit": 180
         },
         timeout=40
     )
