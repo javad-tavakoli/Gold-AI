@@ -1,28 +1,48 @@
 
 import requests
-import pandas as pd
+import json
 
 url = "https://biquote.io/api/XAUUSD/ohlc"
 
 params = {
     "interval": "15m",
-    "from": "2026-12-01T00:00:00Z",
-    "to": "2026-12-03T00:00:00Z",
-    "limit": 1000
+    "from": "2026-12-13T00:00:00Z",
+    "to": "2026-12-14T00:00:00Z",
+    "limit": 192
 }
 
-response = requests.get(url, params=params, timeout=30)
+print("Connecting to Biquote...")
 
-print("HTTP:", response.status_code)
-response.raise_for_status()
+try:
+    response = requests.get(
+        url,
+        params=params,
+        timeout=30
+    )
 
-data = response.json()
-bars = data.get("bars", [])
+    print("\nHTTP Status:", response.status_code)
+    print("Request URL:", response.url)
 
-print("Candles received:", len(bars))
+    print("\n========== SERVER RESPONSE ==========")
 
-if bars:
-    df = pd.DataFrame(bars)
-    print("Oldest:", df["openTime"].min())
-    print("Newest:", df["openTime"].max())
-    print(df.head(3))
+    print(response.text[:10000])
+
+    print("\n========== ANALYSIS ==========")
+
+    response.raise_for_status()
+
+    data = response.json()
+
+    if isinstance(data, dict):
+        bars = data.get("bars", [])
+        print("Response keys:", list(data.keys()))
+        print("Candles received:", len(bars))
+
+        if bars:
+            print("First candle:")
+            print(json.dumps(bars[0], indent=2))
+    else:
+        print("Unexpected response format.")
+
+except Exception as error:
+    print("ERROR:", error)
