@@ -1,0 +1,24 @@
+
+name: Gold AI Market Structure
+
+on:
+  workflow_dispatch:
+
+jobs:
+  market-structure:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Get repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install libraries
+        run: pip install pandas numpy
+
+      - name: Run Market Structure Analysis
+        run: python market_structure.py
