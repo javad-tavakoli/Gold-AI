@@ -1,0 +1,24 @@
+
+name: Gold AI Price Action
+
+on:
+  workflow_dispatch:
+
+jobs:
+  price-action:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install libraries
+        run: pip install pandas numpy
+
+      - name: Run Price Action Analysis
+        run: python price_action.py
