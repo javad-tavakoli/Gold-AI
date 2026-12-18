@@ -1,51 +1,41 @@
 
 import pandas as pd
 import numpy as np
-import os
+from pathlib import Path
 
-DATA_DIR = "data"
+DATA_DIR = Path("data")
+TIMEFRAMES = ["4h", "1h", "15m"]
 
-TIMEFRAMES = ["15m", "1h", "4h"]
-
-LEFT_BARS = 3
-RIGHT_BARS = 3
+LEFT = 3
+RIGHT = 3
 ATR_PERIOD = 14
-RETEST_BARS = 8
 BREAKOUT_LOOKBACK = 12
+RETEST_WINDOW = 4
+RETEST_ATR_TOLERANCE = 0.30
 
 
-def load_data(timeframe):
-    path = os.path.join(DATA_DIR, f"XAUUSD_{timeframe}.csv")
-
-    if not os.path.exists(path):
-        print("FILE NOT FOUND:", path)
-        return None
+def load_data(tf):
+    path = DATA_DIR / f"XAUUSD_{tf}.csv"
+    if not path.exists():
+        raise FileNotFoundError(f"Missing file: {path}")
 
     df = pd.read_csv(path)
-
-    required = ["openTime", "open", "high", "low", "close"]
-
-    if any(col not in df.columns for col in required):
-        print("INVALID DATA:", timeframe)
-        return None
-
-    df["openTime"] = pd.to_datetime(
-        df["openTime"], utc=True, errors="coerce"
-    )
+    df["openTime"] = pd.to_datetime(df["openTime"], utc=True)
 
     for col in ["open", "high", "low", "close"]:
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    df = df.dropna(subset=required)
+    df = df.dropna(subset=[
+        "openTime", "open", "high", "low", "close"
+    ])
+    df = df.sort_values("openTime")
     df = df.drop_duplicates("openTime")
-    df = df.sort_values("openTime").reset_index(drop=True)
+    df = df.reset_index(drop=True)
 
     return df
 
 
-def add_atr(df):
-    df = df.copy()
-
+def calculate_atr(df):
     previous_close = df["close"].shift(1)
 
     tr = pd.concat([
@@ -54,211 +44,215 @@ def add_atr(df):
         (df["low"] - previous_close).abs()
     ], axis=1).max(axis=1)
 
-    df["atr"] = tr.ewm(
+    return tr.ewm(
         alpha=1 / ATR_PERIOD,
         adjust=False,
         min_periods=ATR_PERIOD
     ).mean()
 
-    return df
-
 
 def find_swings(df):
-    df = df.copy()
+    highs = []
+    lows = []
 
-    df["swing_high"] = np.nan
-    df["swing_low"] = np.nan
+    for i in range(LEFT, len(df) - RIGHT):
+        high = df.loc[i, "high"]
+        low = df.loc[i, "low"]
 
-    for i in range(LEFT_BARS, len(df) - RIGHT_BARS):
+        if high >= df.loc[
+            i-LEFT:i+RIGHT, "high"
+        ].max():
+            highs.append((i, high))
 
-        high_window = df["high"].iloc[
-            i - LEFT_BARS:i + RIGHT_BARS + 1
-        ]
+        if low <= df.loc[
+            i-LEFT:i+RIGHT, "low"
+        ].min():
+            lows.append((i, low))
 
-        low_window = df["low"].iloc[
-            i - LEFT_BARS:i + RIGHT_BARS + 1
-        ]
-
-        high = df["high"].iloc[i]
-        low = df["low"].iloc[i]
-
-        if (
-            high == high_window.max()
-            and (high_window == high).sum() == 1
-        ):
-            df.loc[i, "swing_high"] = high
-
-        if (
-            low == low_window.min()
-            and (low_window == low).sum() == 1
-        ):
-            df.loc[i, "swing_low"] = low
-
-    return df
+    return highs, lows
 
 
-def analyze_structure(df):
-    highs = df.dropna(subset=["swing_high"])
-    lows = df.dropna(subset=["swing_low"])
-
+def classify_structure(highs, lows):
     if len(highs) < 2 or len(lows) < 2:
-        return "UNKNOWN", None, None
+        return "UNKNOWN"
 
-    previous_high = float(highs["swing_high"].iloc[-2])
-    latest_high = float(highs["swing_high"].iloc[-1])
+    higher_high = highs[-1][1] > highs[-2][1]
+    higher_low = lows[-1][1] > lows[-2][1]
 
-    previous_low = float(lows["swing_low"].iloc[-2])
-    latest_low = float(lows["swing_low"].iloc[-1])
+    lower_high = highs[-1][1] < highs[-2][1]
+    lower_low = lows[-1][1] < lows[-2][1]
 
-    if latest_high > previous_high and latest_low > previous_low:
-        structure = "UPTREND"
+    if higher_high and higher_low:
+        return "UPTREND"
 
-    elif latest_high < previous_high and latest_low < previous_low:
-        structure = "DOWNTREND"
+    if lower_high and lower_low:
+        return "DOWNTREND"
 
-    else:
-        structure = "RANGE"
-
-    return structure, previous_high, previous_low
+    return "RANGE"
 
 
-def detect_pullback(df, structure, previous_high, previous_low):
+def analyze_timeframe(tf):
+    df = load_data(tf)
+
+    if len(df) < 60:
+        return {
+            "tf": tf,
+            "structure": "INSUFFICIENT_DATA",
+            "candidate": "NONE"
+        }
+
+    df["atr"] = calculate_atr(df)
+
+    highs, lows = find_swings(df)
+
+    structure = classify_structure(highs, lows)
+
+    # Swing levels must be confirmed before the latest candle.
+    confirmed_highs = [
+        item for item in highs
+        if item[0] <= len(df) - RIGHT - 2
+    ]
+    confirmed_lows = [
+        item for item in lows
+        if item[0] <= len(df) - RIGHT - 2
+    ]
 
     result = {
+        "tf": tf,
+        "structure": structure,
         "bos": "NONE",
-        "choch": "NONE",
-        "pullback": "NONE",
-        "entry_confirmation": "NO"
+        "breakout_time": "NONE",
+        "retest_time": "NONE",
+        "candidate": "NONE",
+        "latest_close": float(df.iloc[-1]["close"]),
+        "atr": float(df.iloc[-1]["atr"])
     }
 
-    if previous_high is None or previous_low is None:
+    if not confirmed_highs or not confirmed_lows:
         return result
 
-    if len(df) < max(ATR_PERIOD, BREAKOUT_LOOKBACK) + RETEST_BARS:
-        return result
+    resistance = confirmed_highs[-1][1]
+    support = confirmed_lows[-1][1]
 
-    tolerance = float(df["atr"].iloc[-1]) * 0.25
-
-    if not np.isfinite(tolerance) or tolerance <= 0:
-        return result
-
-    # بررسی شکست و پولبک نزولی
-    start = max(1, len(df) - BREAKOUT_LOOKBACK)
+    # Search for a recent breakout, then a later retest.
+    start = max(1, len(df) - BREAKOUT_LOOKBACK - RETEST_WINDOW - 1)
 
     for i in range(start, len(df)):
+        row = df.iloc[i]
+        previous = df.iloc[i - 1]
 
-        candle = df.iloc[i]
-        previous_candle = df.iloc[i - 1]
+        direction = None
+        level = None
 
-        bearish_break = (
-            previous_candle["close"] >= previous_low
-            and candle["close"] < previous_low
-        )
+        if previous["close"] <= resistance and row["close"] > resistance:
+            direction = "BULLISH"
+            level = resistance
 
-        if bearish_break:
-            result["bos"] = "BEARISH"
+        elif previous["close"] >= support and row["close"] < support:
+            direction = "BEARISH"
+            level = support
 
-            if structure == "UPTREND":
-                result["choch"] = "BEARISH"
+        if direction is None:
+            continue
 
-            end = min(i + RETEST_BARS + 1, len(df))
+        # A breakout must have enough room for a later retest.
+        last_index = min(i + RETEST_WINDOW, len(df) - 1)
 
-            for j in range(i + 1, end):
-                retest = df.iloc[j]
+        for j in range(i + 1, last_index + 1):
+            retest = df.iloc[j]
+            atr = retest["atr"]
 
-                bearish_candle = retest["close"] < retest["open"]
+            if pd.isna(atr) or atr <= 0:
+                continue
 
-                touched_level = (
-                    retest["high"] >= previous_low - tolerance
-                    and retest["high"] <= previous_low + tolerance
-                )
+            tolerance = atr * RETEST_ATR_TOLERANCE
 
-                closed_below = retest["close"] < previous_low
+            if direction == "BULLISH":
+                touched = retest["low"] <= level + tolerance
+                held = retest["close"] > level
+                candle_confirmed = retest["close"] > retest["open"]
 
-                if touched_level and closed_below and bearish_candle:
-                    result["pullback"] = "BEARISH_RETEST"
-                    result["entry_confirmation"] = "SELL_CANDIDATE"
-                    break
+            else:
+                touched = retest["high"] >= level - tolerance
+                held = retest["close"] < level
+                candle_confirmed = retest["close"] < retest["open"]
 
-    # بررسی شکست و پولبک صعودی
-    for i in range(start, len(df)):
+            if touched and held and candle_confirmed:
+                result["bos"] = direction
+                result["breakout_time"] = str(row["openTime"])
+                result["retest_time"] = str(retest["openTime"])
 
-        candle = df.iloc[i]
-        previous_candle = df.iloc[i - 1]
+                # Candidate only if confirmation is the latest closed candle.
+                if j == len(df) - 1:
+                    result["candidate"] = (
+                        "BUY_CANDIDATE"
+                        if direction == "BULLISH"
+                        else "SELL_CANDIDATE"
+                    )
+                else:
+                    result["candidate"] = "STALE_RETEST"
 
-        bullish_break = (
-            previous_candle["close"] <= previous_high
-            and candle["close"] > previous_high
-        )
-
-        if bullish_break:
-            result["bos"] = "BULLISH"
-
-            if structure == "DOWNTREND":
-                result["choch"] = "BULLISH"
-
-            end = min(i + RETEST_BARS + 1, len(df))
-
-            for j in range(i + 1, end):
-                retest = df.iloc[j]
-
-                bullish_candle = retest["close"] > retest["open"]
-
-                touched_level = (
-                    retest["low"] <= previous_high + tolerance
-                    and retest["low"] >= previous_high - tolerance
-                )
-
-                closed_above = retest["close"] > previous_high
-
-                if touched_level and closed_above and bullish_candle:
-                    result["pullback"] = "BULLISH_RETEST"
-                    result["entry_confirmation"] = "BUY_CANDIDATE"
-                    break
+                break
 
     return result
 
 
-def analyze_timeframe(timeframe):
+def main():
+    print("\n========== GOLD AI PRICE ACTION V3 ==========")
 
-    print("\n" + "=" * 50)
-    print("TIMEFRAME:", timeframe)
-    print("=" * 50)
+    results = {}
 
-    df = load_data(timeframe)
+    for tf in TIMEFRAMES:
+        try:
+            r = analyze_timeframe(tf)
+            results[tf] = r
 
-    if df is None or len(df) < 60:
-        print("NOT ENOUGH DATA")
+            print("\n" + "=" * 45)
+            print("TIMEFRAME:", tf)
+            print("STRUCTURE:", r["structure"])
+            print("BOS:", r["bos"])
+            print("BREAKOUT TIME:", r["breakout_time"])
+            print("RETEST TIME:", r["retest_time"])
+            print("CANDIDATE:", r["candidate"])
+            print("LATEST CLOSE:", r["latest_close"])
+            print("ATR:", r["atr"])
+
+        except Exception as e:
+            print("ERROR", tf, str(e))
+
+    print("\n========== FINAL DECISION ==========")
+
+    if len(results) != 3:
+        print("DECISION: WAIT - DATA ERROR")
         return
 
-    df = add_atr(df)
-    df = find_swings(df)
+    higher = results["4h"]
+    middle = results["1h"]
+    lower = results["15m"]
 
-    structure, previous_high, previous_low = analyze_structure(df)
-
-    result = detect_pullback(
-        df, structure, previous_high, previous_low
+    buy_aligned = (
+        higher["structure"] == "UPTREND"
+        and middle["structure"] == "UPTREND"
+        and lower["candidate"] == "BUY_CANDIDATE"
     )
 
-    print("STRUCTURE:", structure)
-    print("PREVIOUS HIGH:", previous_high)
-    print("PREVIOUS LOW:", previous_low)
-    print("LATEST CLOSE:", round(float(df["close"].iloc[-1]), 3))
+    sell_aligned = (
+        higher["structure"] == "DOWNTREND"
+        and middle["structure"] == "DOWNTREND"
+        and lower["candidate"] == "SELL_CANDIDATE"
+    )
 
-    for key, value in result.items():
-        print(key.upper() + ":", value)
+    if buy_aligned:
+        print("DECISION: BUY_CANDIDATE")
 
-    print("LATEST ATR:", round(float(df["atr"].iloc[-1]), 3))
+    elif sell_aligned:
+        print("DECISION: SELL_CANDIDATE")
 
+    else:
+        print("DECISION: WAIT - TIMEFRAME CONFLICT OR NO FRESH ENTRY")
 
-def main():
-
-    print("\n========== GOLD AI PRICE ACTION V2 ==========")
-
-    for timeframe in TIMEFRAMES:
-        analyze_timeframe(timeframe)
-
-    print("\n========== ANALYSIS COMPLETED ==========")
+    print("\nNo automatic trade execution.")
+    print("Always compare price with HivaEx.")
 
 
 if __name__ == "__main__":
