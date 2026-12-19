@@ -1,0 +1,28 @@
+
+name: Test Dukascopy History
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-download:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download one day of gold data
+        run: |
+          npx --yes dukascopy-node \
+            -i xauusd \
+            -from 2026-06-19 \
+            -to 2026-06-20 \
+            -t h1 \
+            -f csv \
+            -v \
+            --retries 3
+
+      - name: Save downloaded CSV
+        uses: actions/upload-artifact@v4
+        with:
+          name: gold-test-data
+          path: download/*.csv
+          if-no-files-found: error
