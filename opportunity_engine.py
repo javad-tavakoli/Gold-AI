@@ -4,7 +4,7 @@ import numpy as np
 from pathlib import Path
 
 # ==========================================
-# GOLD AI - OPPORTUNITY ENGINE V1
+# GOLD AI - OPPORTUNITY ENGINE V2
 # ==========================================
 
 DATA_DIR = Path("data")
@@ -16,7 +16,12 @@ EMA_SLOW = 50
 RANGE_LOOKBACK = 24
 LEVEL_LOOKBACK = 20
 
-MIN_SCORE = 75
+MIN_SCORE_BY_SETUP = {
+    "TREND": 75,
+    "RANGE": 60,
+    "BREAKOUT": 70
+}
+
 HIGH_SCORE = 85
 
 STOP_ATR = 1.3
@@ -31,7 +36,12 @@ TIMEFRAMES = {
 }
 
 
+# ==========================================
+# LOAD DATA
+# ==========================================
+
 def load_data(tf):
+
     path = DATA_DIR / f"XAUUSD_{tf}.csv"
 
     if not path.exists():
@@ -65,7 +75,12 @@ def load_data(tf):
     return df
 
 
+# ==========================================
+# INDICATORS
+# ==========================================
+
 def add_indicators(df):
+
     df = df.copy()
 
     df["ema20"] = df["close"].ewm(
@@ -90,7 +105,9 @@ def add_indicators(df):
         min_periods=ATR_PERIOD
     ).mean()
 
-    df["body"] = (df["close"] - df["open"]).abs()
+    df["body"] = (
+        df["close"] - df["open"]
+    ).abs()
 
     df["bullish"] = df["close"] > df["open"]
     df["bearish"] = df["close"] < df["open"]
@@ -98,14 +115,19 @@ def add_indicators(df):
     return df
 
 
+# ==========================================
+# HIGHER TIMEFRAME ANALYSIS
+# ==========================================
+
 def prepare_higher_timeframe(tf):
+
     df = add_indicators(load_data(tf))
 
     duration = TIMEFRAMES[tf]
 
-    # Higher timeframe values become available
-    # only after that candle has closed.
-    df["available_at"] = df["openTime"] + duration
+    df["available_at"] = (
+        df["openTime"] + duration
+    )
 
     df["trend"] = np.where(
         (df["ema20"] > df["ema50"]) &
@@ -119,15 +141,17 @@ def prepare_higher_timeframe(tf):
         )
     )
 
-    return df[[
-        "available_at", "trend"
-    ]].sort_values("available_at")
+    return df[
+        ["available_at", "trend"]
+    ].sort_values("available_at")
 
 
 def add_market_context(df15):
+
     df = df15.copy()
 
     for tf in ["1h", "4h"]:
+
         higher = prepare_higher_timeframe(tf)
 
         df = pd.merge_asof(
@@ -147,23 +171,41 @@ def add_market_context(df15):
     return df
 
 
+# ==========================================
+# OPPORTUNITY SCORING V2
+# ==========================================
+
 def score_opportunity(row, direction, setup):
+
     score = 0
 
     # Higher timeframe agreement
     if direction == "BUY":
+
         if row["trend_4h"] == "UP":
             score += 20
+
         if row["trend_1h"] == "UP":
             score += 20
 
     else:
+
         if row["trend_4h"] == "DOWN":
             score += 20
+
         if row["trend_1h"] == "DOWN":
             score += 20
 
-    # Price action confirmation
+    # Range confirmation
+    if setup == "RANGE":
+
+        if (
+            row["trend_4h"] == "NEUTRAL"
+            and row["trend_1h"] == "NEUTRAL"
+        ):
+            score += 15
+
+    # Candle direction
     if direction == "BUY" and row["bullish"]:
         score += 15
 
@@ -172,6 +214,7 @@ def score_opportunity(row, direction, setup):
 
     # Candle body strength
     if row["atr"] > 0:
+
         body_ratio = row["body"] / row["atr"]
 
         if body_ratio >= 0.35:
@@ -185,10 +228,14 @@ def score_opportunity(row, direction, setup):
         score += 15
 
     elif setup == "RANGE":
-        score += 10
+        score += 25
 
-    # Avoid trading against both higher timeframes
+    elif setup == "BREAKOUT":
+        score += 20
+
+    # Opposite higher timeframe penalty
     if direction == "BUY":
+
         if (
             row["trend_4h"] == "DOWN"
             and row["trend_1h"] == "DOWN"
@@ -196,29 +243,31 @@ def score_opportunity(row, direction, setup):
             score -= 20
 
     else:
+
         if (
             row["trend_4h"] == "UP"
             and row["trend_1h"] == "UP"
         ):
             score -= 20
 
-    # Neutral higher timeframes reduce confidence
-    if (
-        row["trend_4h"] == "NEUTRAL"
-        or row["trend_1h"] == "NEUTRAL"
-    ):
-        score -= 5
-
     return max(0, min(100, score))
 
 
+# ==========================================
+# SIGNAL DETECTION
+# ==========================================
+
 def detect_signal(df, i):
+
     row = df.iloc[i]
 
     if pd.isna(row["atr"]) or row["atr"] <= 0:
         return None
 
-    if pd.isna(row["trend_4h"]) or pd.isna(row["trend_1h"]):
+    if (
+        pd.isna(row["trend_4h"])
+        or pd.isna(row["trend_1h"])
+    ):
         return None
 
     if i < max(LEVEL_LOOKBACK, RANGE_LOOKBACK) + 2:
@@ -226,20 +275,23 @@ def detect_signal(df, i):
 
     previous = df.iloc[i - 1]
 
-    # Levels are calculated from earlier candles only.
-    history = df.iloc[i - LEVEL_LOOKBACK:i]
+    # Historical levels: previous candles only
+    history = df.iloc[
+        i - LEVEL_LOOKBACK:i
+    ]
 
     resistance = history["high"].max()
     support = history["low"].min()
 
-    range_history = df.iloc[i - RANGE_LOOKBACK:i]
+    range_history = df.iloc[
+        i - RANGE_LOOKBACK:i
+    ]
 
     range_high = range_history["high"].max()
     range_low = range_history["low"].min()
 
     atr = row["atr"]
 
-    # Do not classify a narrow or abnormal market as range.
     range_size = range_high - range_low
 
     is_range = (
@@ -251,10 +303,7 @@ def detect_signal(df, i):
 
     candidates = []
 
-    # ======================================
     # TREND BUY
-    # ======================================
-
     if (
         row["trend_4h"] == "UP"
         and row["trend_1h"] == "UP"
@@ -264,10 +313,7 @@ def detect_signal(df, i):
     ):
         candidates.append(("BUY", "TREND"))
 
-    # ======================================
     # TREND SELL
-    # ======================================
-
     if (
         row["trend_4h"] == "DOWN"
         and row["trend_1h"] == "DOWN"
@@ -277,31 +323,25 @@ def detect_signal(df, i):
     ):
         candidates.append(("SELL", "TREND"))
 
-    # ======================================
     # RANGE BUY
-    # ======================================
-
     if (
         is_range
         and row["low"] <= range_low + 0.20 * atr
-        and row["close"] > row["open"]
+        and row["bullish"]
         and row["close"] > range_low
     ):
         candidates.append(("BUY", "RANGE"))
 
-    # ======================================
     # RANGE SELL
-    # ======================================
-
     if (
         is_range
         and row["high"] >= range_high - 0.20 * atr
-        and row["close"] < row["open"]
+        and row["bearish"]
         and row["close"] < range_high
     ):
         candidates.append(("SELL", "RANGE"))
 
-    # Breakout candidates
+    # BREAKOUT BUY
     if (
         row["close"] > resistance
         and previous["close"] <= resistance
@@ -310,6 +350,7 @@ def detect_signal(df, i):
     ):
         candidates.append(("BUY", "BREAKOUT"))
 
+    # BREAKOUT SELL
     if (
         row["close"] < support
         and previous["close"] >= support
@@ -324,25 +365,35 @@ def detect_signal(df, i):
     best = None
 
     for direction, setup in candidates:
+
         score = score_opportunity(
             row, direction, setup
         )
 
         if best is None or score > best["score"]:
+
             best = {
                 "direction": direction,
                 "setup": setup,
                 "score": score
             }
 
-    if best["score"] < MIN_SCORE:
+    required_score = MIN_SCORE_BY_SETUP[
+        best["setup"]
+    ]
+
+    if best["score"] < required_score:
         return None
 
     return best
 
 
+# ==========================================
+# TRADE EVALUATION
+# ==========================================
+
 def evaluate_trade(df, index, signal):
-    # Entry is at the next candle open.
+
     entry_index = index + 1
 
     if entry_index >= len(df):
@@ -354,13 +405,17 @@ def evaluate_trade(df, index, signal):
     atr = float(df.iloc[index]["atr"])
 
     if signal["direction"] == "BUY":
+
         sl = entry - STOP_ATR * atr
+
         tp = entry + (
             entry - sl
         ) * RISK_REWARD
 
     else:
+
         sl = entry + STOP_ATR * atr
+
         tp = entry - (
             sl - entry
         ) * RISK_REWARD
@@ -370,44 +425,59 @@ def evaluate_trade(df, index, signal):
     exit_time = None
 
     last_index = min(
-        entry_index + MAX_HOLD_BARS,
+        entry_index + MAX_HOLD_BARS - 1,
         len(df) - 1
     )
 
     for j in range(entry_index, last_index + 1):
+
         candle = df.iloc[j]
 
         if signal["direction"] == "BUY":
+
             stop_hit = candle["low"] <= sl
             target_hit = candle["high"] >= tp
 
         else:
+
             stop_hit = candle["high"] >= sl
             target_hit = candle["low"] <= tp
 
-        # Conservative rule:
-        # If both are touched in one candle, count SL first.
+        # Conservative: stop first
         if stop_hit:
+
             result = "LOSS"
             exit_price = sl
             exit_time = candle["openTime"]
             break
 
         if target_hit:
+
             result = "WIN"
             exit_price = tp
             exit_time = candle["openTime"]
             break
 
     if result == "OPEN":
+
         candle = df.iloc[last_index]
+
         exit_price = float(candle["close"])
         exit_time = candle["openTime"]
 
         if signal["direction"] == "BUY":
-            result = "WIN" if exit_price > entry else "LOSS"
+            result = (
+                "WIN" if exit_price > entry
+                else "LOSS" if exit_price < entry
+                else "BREAKEVEN"
+            )
+
         else:
-            result = "WIN" if exit_price < entry else "LOSS"
+            result = (
+                "WIN" if exit_price < entry
+                else "LOSS" if exit_price > entry
+                else "BREAKEVEN"
+            )
 
     return {
         "entry": entry,
@@ -419,12 +489,18 @@ def evaluate_trade(df, index, signal):
     }
 
 
+# ==========================================
+# MAIN
+# ==========================================
+
 def main():
-    print("\n========== GOLD AI OPPORTUNITY ENGINE V1 ==========")
+
+    print(
+        "\n========== GOLD AI OPPORTUNITY ENGINE V2 =========="
+    )
 
     df = add_indicators(load_data("15m"))
 
-    # Signal decisions are made after each 15m candle closes.
     df["decision_time"] = (
         df["openTime"] + TIMEFRAMES["15m"]
     )
@@ -432,9 +508,11 @@ def main():
     df = add_market_context(df)
 
     signals = []
+
     last_signal_index = -COOLDOWN_BARS - 1
 
     for i in range(len(df) - 1):
+
         if i - last_signal_index <= COOLDOWN_BARS:
             continue
 
@@ -469,6 +547,7 @@ def main():
         print("No qualified opportunities found.")
 
     for s in signals:
+
         print("\n--------------------------------")
         print("TIME:", s["time"])
         print("DIRECTION:", s["direction"])
@@ -480,19 +559,73 @@ def main():
         print("RESULT:", s["result"])
         print("EXIT:", round(s["exit"], 3))
 
-    wins = sum(s["result"] == "WIN" for s in signals)
-    losses = sum(s["result"] == "LOSS" for s in signals)
+    wins = sum(
+        s["result"] == "WIN" for s in signals
+    )
+
+    losses = sum(
+        s["result"] == "LOSS" for s in signals
+    )
+
+    breakeven = sum(
+        s["result"] == "BREAKEVEN" for s in signals
+    )
 
     print("\n========== SUMMARY ==========")
     print("TOTAL SIGNALS:", len(signals))
     print("WINS:", wins)
     print("LOSSES:", losses)
+    print("BREAKEVEN:", breakeven)
 
-    if wins + losses:
+    if wins + losses + breakeven:
+
         print(
             "WIN RATE:",
-            round(100 * wins / (wins + losses), 2),
+            round(
+                100 * wins / (wins + losses + breakeven),
+                2
+            ),
             "%"
+        )
+
+    print("\n========== BY DIRECTION ==========")
+
+    for direction in ["BUY", "SELL"]:
+
+        part = [
+            s for s in signals
+            if s["direction"] == direction
+        ]
+
+        print(
+            direction,
+            "| Trades:", len(part),
+            "| Wins:", sum(
+                s["result"] == "WIN" for s in part
+            ),
+            "| Losses:", sum(
+                s["result"] == "LOSS" for s in part
+            )
+        )
+
+    print("\n========== BY SETUP ==========")
+
+    for setup in ["TREND", "RANGE", "BREAKOUT"]:
+
+        part = [
+            s for s in signals
+            if s["setup"] == setup
+        ]
+
+        print(
+            setup,
+            "| Trades:", len(part),
+            "| Wins:", sum(
+                s["result"] == "WIN" for s in part
+            ),
+            "| Losses:", sum(
+                s["result"] == "LOSS" for s in part
+            )
         )
 
     print("\n========== LATEST MARKET ==========")
@@ -504,13 +637,22 @@ def main():
     print("4H TREND:", latest["trend_4h"])
     print("1H TREND:", latest["trend_1h"])
 
-    current_signal = detect_signal(df, len(df) - 1)
+    current_signal = detect_signal(
+        df, len(df) - 1
+    )
 
     if current_signal:
-        print("LATEST SIGNAL:", current_signal["direction"])
+
+        print(
+            "LATEST SIGNAL:",
+            current_signal["direction"]
+        )
+
         print("SETUP:", current_signal["setup"])
         print("SCORE:", current_signal["score"])
+
     else:
+
         print("LATEST SIGNAL: WAIT")
 
     print("\nExperimental analysis only.")
