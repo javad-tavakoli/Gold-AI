@@ -1,28 +1,62 @@
 
-name: Test Dukascopy History
+name: Download Gold 6 Months History
 
 on:
   workflow_dispatch:
 
 jobs:
-  test-download:
+  download-history:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Download one day of gold data
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Download 15 minute candles
         run: |
           npx --yes dukascopy-node \
             -i xauusd \
             -from 2026-06-19 \
-            -to 2026-06-20 \
+            -to now \
+            -t m15 \
+            -f csv \
+            -v \
+            -dir download \
+            -fn XAUUSD_15m \
+            --retries 3
+
+      - name: Download 1 hour candles
+        run: |
+          npx --yes dukascopy-node \
+            -i xauusd \
+            -from 2026-06-19 \
+            -to now \
             -t h1 \
             -f csv \
             -v \
+            -dir download \
+            -fn XAUUSD_1h \
             --retries 3
 
-      - name: Save downloaded CSV
+      - name: Download 4 hour candles
+        run: |
+          npx --yes dukascopy-node \
+            -i xauusd \
+            -from 2026-06-19 \
+            -to now \
+            -t h4 \
+            -f csv \
+            -v \
+            -dir download \
+            -fn XAUUSD_4h \
+            --retries 3
+
+      - name: Upload historical data
         uses: actions/upload-artifact@v4
         with:
-          name: gold-test-data
+          name: GOLD-6-MONTHS
           path: download/*.csv
           if-no-files-found: error
+          retention-days: 30
