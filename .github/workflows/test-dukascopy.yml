@@ -1,16 +1,21 @@
 
-name: Download and Prepare Gold History
+name: Gold AI Historical Data Update
 
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
-  download-and-prepare:
+  update-history:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: main
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -22,57 +27,63 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install Python packages
+      - name: Install packages
         run: |
           pip install pandas
 
-      - name: Download 15m history
+      - name: Download 15m
         run: |
           npx --yes dukascopy-node \
-            -i xauusd \
-            -from 2026-06-19 \
-            -to now \
-            -t m15 \
-            -f csv \
-            -v \
-            -dir download \
-            -fn XAUUSD_15m \
-            --retries 3
+            -i xauusd -from 2026-06-19 -to now \
+            -t m15 -f csv -v -dir download \
+            -fn XAUUSD_15m --retries 3
 
-      - name: Download 1h history
+      - name: Download 1h
         run: |
           npx --yes dukascopy-node \
-            -i xauusd \
-            -from 2026-06-19 \
-            -to now \
-            -t h1 \
-            -f csv \
-            -v \
-            -dir download \
-            -fn XAUUSD_1h \
-            --retries 3
+            -i xauusd -from 2026-06-19 -to now \
+            -t h1 -f csv -v -dir download \
+            -fn XAUUSD_1h --retries 3
 
-      - name: Download 4h history
+      - name: Download 4h
         run: |
           npx --yes dukascopy-node \
-            -i xauusd \
-            -from 2026-06-19 \
-            -to now \
-            -t h4 \
-            -f csv \
-            -v \
-            -dir download \
-            -fn XAUUSD_4h \
-            --retries 3
+            -i xauusd -from 2026-06-19 -to now \
+            -t h4 -f csv -v -dir download \
+            -fn XAUUSD_4h --retries 3
 
-      - name: Prepare Gold AI data
+      - name: Prepare data
         run: |
           python prepare_dukascopy.py
 
-      - name: Upload prepared data
-        uses: actions/upload-artifact@v4
-        with:
-          name: GOLD-AI-HISTORY
-          path: data/*.csv
-          if-no-files-found: error
-          retention-days: 30
+      - name: Validate data
+        run: |
+          python - <<'PY'
+          import pandas as pd
+          from pathlib import Path
+
+          for tf in ["15m", "1h", "4h"]:
+              p = Path(f"data/XAUUSD_{tf}.csv")
+              if not p.exists():
+                  raise SystemExit(f"Missing {p}")
+
+              df = pd.read_csv(p)
+              if len(df) < 10:
+                  raise SystemExit(f"Too few candles: {tf}")
+
+              print(tf, "candles:", len(df))
+              print("First:", df.openTime.iloc[0])
+              print("Last:", df.openTime.iloc[-1])
+          PY
+
+      - name: Commit historical data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/*.csv
+          if git diff --cached --quiet; then
+            echo "No data changes"
+          else
+            git commit -m "Update six months XAUUSD historical data"
+            git push
+          fi
