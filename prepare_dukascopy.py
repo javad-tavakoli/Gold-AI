@@ -32,7 +32,7 @@ def prepare_file(timeframe, filename):
     # Dukascopy timestamp is Unix time in seconds.
     df["openTime"] = pd.to_datetime(
         pd.to_numeric(df["timestamp"], errors="coerce"),
-        unit="s",
+        unit="ms",
         utc=True
     )
 
