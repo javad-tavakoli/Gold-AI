@@ -13,339 +13,94 @@ from opportunity_engine import (
 )
 
 # ==========================================
-# GOLD AI BACKTEST PRO V5
-# TREND ONLY - BUY / SELL ANALYSIS
+# GOLD AI - BACKTEST PRO V6
+# TREND ONLY - SCORE 85+
 # ==========================================
 
-COST_PRICE = 0.0
+MIN_SCORE = 85
 
-OUTPUT_FILE = "backtest_pro_v5_results.csv"
-
+TARGET_R = [0.5, 1.0, 1.5, 2.0]
 PARTIAL_CLOSE = 0.25
 
-TARGET_R = [
-    0.5,
-    1.0,
-    1.5,
-    2.0
-]
+# مجموع هزینه رفت و برگشت معامله بر حسب واحد قیمت XAUUSD
+# فعلاً صفر است؛ بعداً باید با هزینه واقعی HivaEx تنظیم شود.
+COST_PRICE = 0.0
 
-MIN_TREND_SCORE = 75
+OUTPUT_FILE = "backtest_pro_v6_results.csv"
 
-SCORE_GROUPS = {
-    "75-79": (75, 80),
-    "80-84": (80, 85),
-    "85+": (85, 1000)
-}
+DEVELOPMENT_RATIO = 0.70
 
 
 # ==========================================
-# BASIC FUNCTIONS
+# DATA
 # ==========================================
 
-def calculate_r(
-    direction,
-    entry,
-    exit_price,
-    risk
-):
+def prepare_data():
 
-    if direction == "BUY":
-        return (exit_price - entry) / risk
+    print("\nLoading 15m candles...")
 
-    return (entry - exit_price) / risk
+    df = add_indicators(load_data("15m"))
 
+    if df is None or len(df) == 0:
+        raise ValueError("15m data is empty.")
 
-def get_targets(
-    direction,
-    entry,
-    risk
-):
+    print("Adding higher timeframe context...")
 
-    if direction == "BUY":
+    df["decision_time"] = (
+        df["openTime"] + TIMEFRAMES["15m"]
+    )
 
-        return [
-            entry + risk * r
-            for r in TARGET_R
-        ]
+    df = add_market_context(df)
 
-    return [
-        entry - risk * r
-        for r in TARGET_R
+    df = df.sort_values("openTime").reset_index(drop=True)
+
+    required = [
+        "openTime",
+        "open",
+        "high",
+        "low",
+        "close",
+        "atr"
     ]
 
+    missing = [c for c in required if c not in df.columns]
 
-def target_touched(
-    direction,
-    high,
-    low,
-    target
-):
+    if missing:
+        raise ValueError(f"Missing columns: {missing}")
 
-    if direction == "BUY":
-        return high >= target
-
-    return low <= target
+    return df
 
 
 # ==========================================
-# TRADE SIMULATION
+# SCORE GROUP
 # ==========================================
 
-def simulate_trade(
-    df,
-    signal_index,
-    signal
-):
+def score_group(score):
 
-    entry_index = signal_index + 1
+    if score >= 85:
+        return "85+"
 
-    last_index = (
-        entry_index + MAX_HOLD_BARS - 1
-    )
-
-    if last_index >= len(df):
-        return None
-
-    entry = float(
-        df.iloc[entry_index]["open"]
-    )
-
-    atr = float(
-        df.iloc[signal_index]["atr"]
-    )
-
-    if not np.isfinite(atr) or atr <= 0:
-        return None
-
-    direction = signal["direction"]
-
-    risk = STOP_ATR * atr
-
-    if direction == "BUY":
-        initial_sl = entry - risk
-    else:
-        initial_sl = entry + risk
-
-    targets = get_targets(
-        direction,
-        entry,
-        risk
-    )
-
-    current_sl = initial_sl
-
-    remaining = 1.0
-
-    gross_r = 0.0
-
-    target_hits = [
-        False,
-        False,
-        False,
-        False
-    ]
-
-    be_pending = False
-    be_active = False
-
-    exit_reason = "TIME_EXIT"
-    exit_index = last_index
-
-    # --------------------------------------
-    # CANDLE LOOP
-    # --------------------------------------
-
-    for j in range(
-        entry_index,
-        last_index + 1
-    ):
-
-        candle = df.iloc[j]
-
-        high = float(candle["high"])
-        low = float(candle["low"])
-        close = float(candle["close"])
-
-        # Activate breakeven on next candle
-        if be_pending and not be_active:
-
-            current_sl = entry
-            be_active = True
-            be_pending = False
-
-        # ----------------------------------
-        # STOP LOSS FIRST
-        # ----------------------------------
-
-        if direction == "BUY":
-            stop_hit = low <= current_sl
-        else:
-            stop_hit = high >= current_sl
-
-        if stop_hit:
-
-            gross_r += remaining * calculate_r(
-                direction,
-                entry,
-                current_sl,
-                risk
-            )
-
-            remaining = 0.0
-            exit_index = j
-
-            if be_active:
-                exit_reason = "BREAKEVEN_STOP"
-            else:
-                exit_reason = "STOP_LOSS"
-
-            break
-
-        # ----------------------------------
-        # TAKE PROFITS
-        # ----------------------------------
-
-        for k, target in enumerate(targets):
-
-            if target_hits[k]:
-                continue
-
-            if remaining <= 0:
-                break
-
-            if target_touched(
-                direction,
-                high,
-                low,
-                target
-            ):
-
-                close_fraction = min(
-                    PARTIAL_CLOSE,
-                    remaining
-                )
-
-                gross_r += close_fraction * calculate_r(
-                    direction,
-                    entry,
-                    target,
-                    risk
-                )
-
-                remaining -= close_fraction
-
-                target_hits[k] = True
-
-                # FAST BE after TP1
-                if k == 0:
-                    be_pending = True
-
-        # ----------------------------------
-        # ALL TARGETS COMPLETED
-        # ----------------------------------
-
-        if remaining <= 0.000001:
-
-            remaining = 0.0
-            exit_index = j
-            exit_reason = "ALL_TARGETS"
-
-            break
-
-    # --------------------------------------
-    # TIME EXIT
-    # --------------------------------------
-
-    if remaining > 0.000001:
-
-        final_price = float(
-            df.iloc[last_index]["close"]
-        )
-
-        gross_r += remaining * calculate_r(
-            direction,
-            entry,
-            final_price,
-            risk
-        )
-
-        exit_index = last_index
-        exit_reason = "TIME_EXIT"
-
-    # --------------------------------------
-    # COST
-    # --------------------------------------
-
-    cost_r = COST_PRICE / risk
-
-    net_r = gross_r - cost_r
-
-    score = float(signal["score"])
-
-    if score < 80:
-        score_group = "75-79"
-    elif score < 85:
-        score_group = "80-84"
-    else:
-        score_group = "85+"
-
-    return {
-
-        "signal_time": str(
-            df.iloc[signal_index]["decision_time"]
-        ),
-
-        "direction": direction,
-
-        "setup": signal["setup"],
-
-        "score": score,
-
-        "score_group": score_group,
-
-        "entry": entry,
-
-        "initial_sl": initial_sl,
-
-        "tp1": targets[0],
-        "tp2": targets[1],
-        "tp3": targets[2],
-        "tp4": targets[3],
-
-        "tp1_hit": target_hits[0],
-        "tp2_hit": target_hits[1],
-        "tp3_hit": target_hits[2],
-        "tp4_hit": target_hits[3],
-
-        "exit_reason": exit_reason,
-
-        "exit_time": str(
-            df.iloc[exit_index]["openTime"]
-            + TIMEFRAMES["15m"]
-        ),
-
-        "gross_R": gross_r,
-
-        "cost_R": cost_r,
-
-        "net_R": net_r,
-
-        "bars_held": (
-            exit_index - entry_index + 1
-        )
-    }
+    return "BELOW_85"
 
 
 # ==========================================
-# DETECT TREND SIGNALS
+# FIND RAW CANDIDATES
 # ==========================================
 
-def find_candidates(df):
+def find_candidates(df, split_index):
 
-    candidates = []
+    print("\nFinding TREND signals with score 85+...")
 
-    for i in range(len(df) - 1):
+    development = []
+    out_of_sample = []
+
+    # برای کامل بودن دوره نگهداری، معاملات نزدیک انتهای
+    # دیتاست وارد بک‌تست نمی‌شوند.
+    last_signal_index = (
+        len(df) - MAX_HOLD_BARS - 2
+    )
+
+    for i in range(last_signal_index + 1):
 
         signal = detect_signal(df, i)
 
@@ -355,288 +110,506 @@ def find_candidates(df):
         if signal.get("setup") != "TREND":
             continue
 
-        if signal.get("direction") not in [
-            "BUY",
-            "SELL"
-        ]:
+        direction = signal.get("direction")
+
+        if direction not in ["BUY", "SELL"]:
             continue
 
-        if float(signal.get("score", 0)) < MIN_TREND_SCORE:
+        try:
+            score = float(signal.get("score", 0))
+        except (TypeError, ValueError):
             continue
 
-        candidates.append(
-            (i, signal)
-        )
+        if score < MIN_SCORE:
+            continue
 
-    return candidates
+        candidate = {
+            "index": i,
+            "signal": signal,
+            "score": score,
+            "direction": direction
+        }
+
+        # معامله توسعه باید قبل از مرز 70 درصد
+        # به طور کامل قابل بسته شدن باشد.
+        if i >= split_index:
+            out_of_sample.append(candidate)
+
+        elif i + 1 + MAX_HOLD_BARS < split_index:
+            development.append(candidate)
+
+    print("RAW DEVELOPMENT:", len(development))
+    print("RAW OUT OF SAMPLE:", len(out_of_sample))
+
+    return development, out_of_sample
 
 
 # ==========================================
-# NON-OVERLAPPING SIGNALS
+# SELECT NON-OVERLAPPING CANDIDATES
 # ==========================================
 
-def select_candidates(
-    df,
-    candidates
-):
+def select_candidates(candidates):
 
     selected = []
+    last_exit_index = -1
 
-    last_allowed_index = -1
+    candidates = sorted(
+        candidates,
+        key=lambda x: x["index"]
+    )
 
-    for index, signal in candidates:
+    for candidate in candidates:
 
-        if index <= last_allowed_index:
+        index = candidate["index"]
+
+        # ورود در کندل بعدی انجام می‌شود.
+        entry_index = index + 1
+
+        if entry_index <= last_exit_index:
             continue
 
-        # Fixed holding window for all trades
-        if (
-            index + MAX_HOLD_BARS >= len(df)
-        ):
-            continue
+        selected.append(candidate)
 
-        selected.append(
-            (index, signal)
-        )
-
-        last_allowed_index = (
-            index + MAX_HOLD_BARS
+        # حداکثر دوره نگهداری معامله
+        last_exit_index = (
+            entry_index + MAX_HOLD_BARS - 1
         )
 
     return selected
 
 
 # ==========================================
-# RUN BACKTEST
+# PRICE HELPERS
 # ==========================================
 
-def run_backtest(
-    df,
-    candidates
-):
+def stop_touched(direction, row, stop):
+
+    if direction == "BUY":
+        return row["low"] <= stop
+
+    return row["high"] >= stop
+
+
+def stop_fill_price(direction, row, stop):
+
+    # در صورت گپ، قیمت باز شدن کندل لحاظ می‌شود.
+    if direction == "BUY":
+
+        if row["open"] <= stop:
+            return float(row["open"])
+
+    else:
+
+        if row["open"] >= stop:
+            return float(row["open"])
+
+    return float(stop)
+
+
+def target_touched(direction, row, target):
+
+    if direction == "BUY":
+        return row["high"] >= target
+
+    return row["low"] <= target
+
+
+# ==========================================
+# SIMULATE ONE TRADE
+# ==========================================
+
+def simulate_trade(df, candidate, split_name):
+
+    signal_index = candidate["index"]
+    signal = candidate["signal"]
+
+    direction = candidate["direction"]
+    score = candidate["score"]
+
+    entry_index = signal_index + 1
+
+    signal_row = df.iloc[signal_index]
+    entry_row = df.iloc[entry_index]
+
+    entry = float(entry_row["open"])
+    atr = float(signal_row["atr"])
+
+    if not np.isfinite(atr) or atr <= 0:
+        return None
+
+    risk = STOP_ATR * atr
+
+    if not np.isfinite(risk) or risk <= 0:
+        return None
+
+    if direction == "BUY":
+        sign = 1
+        initial_sl = entry - risk
+        targets = [
+            entry + risk * r for r in TARGET_R
+        ]
+
+    else:
+        sign = -1
+        initial_sl = entry + risk
+        targets = [
+            entry - risk * r for r in TARGET_R
+        ]
+
+    current_stop = initial_sl
+
+    remaining = 1.0
+    realized_R = 0.0
+
+    target_hits = [False, False, False, False]
+
+    be_pending = False
+
+    exit_reason = None
+    exit_price = None
+    exit_time = None
+    bars_held = 0
+
+    final_index = min(
+        entry_index + MAX_HOLD_BARS - 1,
+        len(df) - 1
+    )
+
+    for j in range(entry_index, final_index + 1):
+
+        row = df.iloc[j]
+
+        bars_held += 1
+
+        # FAST_BE:
+        # حد ضرر سر به سر از کندل بعد از TP1 فعال می‌شود.
+        if be_pending:
+
+            current_stop = entry
+            be_pending = False
+
+        # ----------------------------------
+        # STOP FIRST - CONSERVATIVE RULE
+        # ----------------------------------
+
+        if stop_touched(direction, row, current_stop):
+
+            fill = stop_fill_price(
+                direction,
+                row,
+                current_stop
+            )
+
+            realized_R += (
+                remaining *
+                ((fill - entry) * sign / risk)
+            )
+
+            exit_price = fill
+            exit_time = row["openTime"]
+
+            if abs(fill - entry) < 1e-9:
+                exit_reason = "BREAKEVEN_STOP"
+            elif current_stop == initial_sl:
+                exit_reason = "STOP_LOSS"
+            else:
+                exit_reason = "BREAKEVEN_STOP"
+
+            remaining = 0.0
+            break
+
+        # ----------------------------------
+        # TARGETS
+        # ----------------------------------
+
+        for k, target in enumerate(targets):
+
+            if target_hits[k]:
+                continue
+
+            if not target_touched(direction, row, target):
+                break
+
+            target_hits[k] = True
+
+            closed_size = min(
+                PARTIAL_CLOSE,
+                remaining
+            )
+
+            target_profit_R = (
+                (target - entry) * sign / risk
+            )
+
+            realized_R += (
+                closed_size * target_profit_R
+            )
+
+            remaining -= closed_size
+
+            # بعد از رسیدن به TP1،
+            # حد ضرر از کندل بعد به نقطه ورود منتقل می‌شود.
+            if k == 0:
+                be_pending = True
+
+            if remaining <= 1e-9:
+                remaining = 0.0
+                exit_reason = "ALL_TARGETS"
+                exit_price = target
+                exit_time = row["openTime"]
+                break
+
+        if remaining <= 0:
+            break
+
+    # ----------------------------------
+    # TIME EXIT
+    # ----------------------------------
+
+    if remaining > 1e-9:
+
+        last_row = df.iloc[final_index]
+
+        exit_price = float(last_row["close"])
+        exit_time = last_row["openTime"]
+
+        realized_R += (
+            remaining *
+            ((exit_price - entry) * sign / risk)
+        )
+
+        exit_reason = "TIME_EXIT"
+
+        remaining = 0.0
+
+    # ----------------------------------
+    # COST
+    # ----------------------------------
+
+    gross_R = realized_R
+
+    # هزینه کل معامله به R تبدیل می‌شود.
+    cost_R = COST_PRICE / risk
+
+    net_R = gross_R - cost_R
+
+    return {
+        "split": split_name,
+        "signal_time": signal_row["decision_time"],
+        "entry_time": entry_row["openTime"],
+        "direction": direction,
+        "setup": "TREND",
+        "score": score,
+        "score_group": score_group(score),
+        "entry": entry,
+        "initial_sl": initial_sl,
+        "tp1": targets[0],
+        "tp2": targets[1],
+        "tp3": targets[2],
+        "tp4": targets[3],
+        "tp1_hit": target_hits[0],
+        "tp2_hit": target_hits[1],
+        "tp3_hit": target_hits[2],
+        "tp4_hit": target_hits[3],
+        "exit_price": exit_price,
+        "exit_time": exit_time,
+        "exit_reason": exit_reason,
+        "gross_R": gross_R,
+        "cost_R": cost_R,
+        "net_R": net_R,
+        "bars_held": bars_held
+    }
+
+
+# ==========================================
+# RUN CANDIDATES
+# ==========================================
+
+def run_candidates(df, candidates, split_name):
+
+    selected = select_candidates(candidates)
+
+    print(
+        f"\n{split_name} SELECTED NON-OVERLAPPING:",
+        len(selected)
+    )
 
     trades = []
 
-    for index, signal in candidates:
+    for candidate in selected:
 
         result = simulate_trade(
             df,
-            index,
-            signal
+            candidate,
+            split_name
         )
 
         if result is not None:
             trades.append(result)
 
-    return pd.DataFrame(trades)
+    return trades
 
 
 # ==========================================
 # METRICS
 # ==========================================
 
-def calculate_metrics(results):
+def calculate_metrics(trades):
 
-    if results.empty:
-        return None
+    if len(trades) == 0:
 
-    total = len(results)
+        return {
+            "trades": 0,
+            "wins": 0,
+            "losses": 0,
+            "breakeven": 0,
+            "win_rate": 0.0,
+            "net_R": 0.0,
+            "average_R": 0.0,
+            "max_drawdown": 0.0,
+            "profit_factor": 0.0
+        }
 
-    wins = int(
-        (results["net_R"] > 0).sum()
+    results = np.array(
+        [t["net_R"] for t in trades],
+        dtype=float
     )
 
-    losses = int(
-        (results["net_R"] < 0).sum()
-    )
-
-    breakeven = int(
-        (results["net_R"] == 0).sum()
-    )
-
-    total_r = float(
-        results["net_R"].sum()
-    )
+    wins = int(np.sum(results > 1e-9))
+    losses = int(np.sum(results < -1e-9))
+    breakeven = len(results) - wins - losses
 
     gross_profit = float(
-        results.loc[
-            results["net_R"] > 0,
-            "net_R"
-        ].sum()
+        results[results > 0].sum()
     )
 
-    gross_loss = abs(
-        float(
-            results.loc[
-                results["net_R"] < 0,
-                "net_R"
-            ].sum()
-        )
-    )
+    gross_loss = abs(float(
+        results[results < 0].sum()
+    ))
 
     if gross_loss > 0:
         pf = gross_profit / gross_loss
+    elif gross_profit > 0:
+        pf = float("inf")
     else:
-        pf = np.nan
+        pf = 0.0
 
-    equity = results["net_R"].cumsum()
+    equity = np.cumsum(results)
 
-    peak = equity.cummax().clip(lower=0)
+    peaks = np.maximum.accumulate(
+        np.concatenate(([0.0], equity))
+    )[1:]
 
-    drawdown = peak - equity
+    drawdowns = peaks - equity
+
+    max_drawdown = float(
+        np.max(drawdowns)
+    ) if len(drawdowns) else 0.0
 
     return {
-
-        "trades": total,
-
+        "trades": len(results),
         "wins": wins,
-
         "losses": losses,
-
         "breakeven": breakeven,
-
-        "win_rate": (
-            wins / total * 100
-        ),
-
-        "total_net_R": total_r,
-
-        "max_drawdown_R": float(
-            drawdown.max()
-        ),
-
-        "profit_factor": pf,
-
-        "average_R": (
-            total_r / total
-        )
+        "win_rate": wins / len(results) * 100,
+        "net_R": float(results.sum()),
+        "average_R": float(results.mean()),
+        "max_drawdown": max_drawdown,
+        "profit_factor": pf
     }
 
 
 # ==========================================
-# REPORT
+# PRINT SUMMARY
 # ==========================================
 
-def print_metrics(
-    title,
-    results
-):
+def print_summary(title, trades):
+
+    m = calculate_metrics(trades)
 
     print("\n--------------------------------")
     print(title)
     print("--------------------------------")
 
-    if results.empty:
-
-        print("NO TRADES")
-
-        return
-
-    m = calculate_metrics(results)
-
     print("TRADES:", m["trades"])
-
     print("WINS:", m["wins"])
-
     print("LOSSES:", m["losses"])
-
     print("BREAKEVEN:", m["breakeven"])
 
-    print(
-        "WIN RATE:",
-        round(m["win_rate"], 2),
-        "%"
-    )
+    print("WIN RATE:", round(m["win_rate"], 2), "%")
+    print("TOTAL NET R:", round(m["net_R"], 2))
+    print("AVERAGE R:", round(m["average_R"], 4))
+    print("MAX DRAWDOWN R:", round(m["max_drawdown"], 2))
 
-    print(
-        "TOTAL NET R:",
-        round(m["total_net_R"], 2)
-    )
+    pf = m["profit_factor"]
 
-    print(
-        "AVERAGE R:",
-        round(m["average_R"], 4)
-    )
-
-    print(
-        "MAX DRAWDOWN R:",
-        round(m["max_drawdown_R"], 2)
-    )
-
-    if np.isfinite(m["profit_factor"]):
-
-        print(
-            "PROFIT FACTOR:",
-            round(m["profit_factor"], 2)
-        )
-
+    if np.isinf(pf):
+        print("PROFIT FACTOR: INF")
     else:
+        print("PROFIT FACTOR:", round(pf, 2))
 
-        print("PROFIT FACTOR: N/A")
 
+# ==========================================
+# DIRECTION REPORT
+# ==========================================
 
-def print_breakdown(
-    results,
-    column,
-    values
-):
+def print_direction_report(title, trades):
 
-    for value in values:
+    print("\n==========", title, "==========")
 
-        part = results[
-            results[column] == value
+    for direction in ["BUY", "SELL"]:
+
+        subset = [
+            t for t in trades
+            if t["direction"] == direction
         ]
 
-        if part.empty:
-            continue
-
-        m = calculate_metrics(part)
+        m = calculate_metrics(subset)
 
         print(
-            value,
-            "| Trades:",
-            m["trades"],
-            "| Win:",
-            round(m["win_rate"], 2),
-            "%",
-            "| Net R:",
-            round(m["total_net_R"], 2),
-            "| PF:",
-            round(m["profit_factor"], 2)
-            if np.isfinite(m["profit_factor"])
-            else "N/A"
+            direction,
+            "| Trades:", m["trades"],
+            "| Win:", round(m["win_rate"], 2), "%",
+            "| Net R:", round(m["net_R"], 2),
+            "| PF:", round(m["profit_factor"], 2)
         )
 
 
 # ==========================================
-# TIME SPLIT REPORT
+# EXIT REPORT
 # ==========================================
 
-def print_time_split(results):
+def print_exit_report(trades):
 
-    if results.empty:
+    print("\n========== EXIT REASONS ==========")
+
+    if not trades:
+        print("No trades.")
         return
 
-    print("\n========== TIME SPLIT ==========")
+    counts = pd.Series(
+        [t["exit_reason"] for t in trades]
+    ).value_counts()
 
-    ordered = results.sort_values(
-        "signal_time"
-    ).reset_index(drop=True)
+    print(counts.to_string())
 
-    split = int(len(ordered) * 0.70)
 
-    first = ordered.iloc[:split]
-    second = ordered.iloc[split:]
+# ==========================================
+# TARGET REPORT
+# ==========================================
 
-    print_metrics(
-        "FIRST 70% - DEVELOPMENT",
-        first
-    )
+def print_target_report(trades):
 
-    print_metrics(
-        "LAST 30% - OUT OF SAMPLE",
-        second
-    )
+    print("\n========== TARGET HITS ==========")
+
+    for k in range(1, 5):
+
+        count = sum(
+            bool(t[f"tp{k}_hit"])
+            for t in trades
+        )
+
+        print(f"TP{k}:", count)
 
 
 # ==========================================
@@ -645,145 +618,92 @@ def print_time_split(results):
 
 def main():
 
-    print(
-        "\n========== GOLD AI BACKTEST PRO V5 =========="
+    print("\n========== GOLD AI BACKTEST PRO V6 ==========")
+
+    df = prepare_data()
+
+    if len(df) < 500:
+        raise ValueError("Not enough historical candles.")
+
+    split_index = int(
+        len(df) * DEVELOPMENT_RATIO
     )
 
-    print("Loading 15m candles...")
+    split_time = df.iloc[split_index]["openTime"]
 
-    df = add_indicators(
-        load_data("15m")
+    print("\nTOTAL CANDLES:", len(df))
+    print("DEVELOPMENT SPLIT:", split_index)
+    print("SPLIT TIME:", split_time)
+
+    development_candidates, oos_candidates = (
+        find_candidates(df, split_index)
     )
 
-    df["decision_time"] = (
-        df["openTime"]
-        + TIMEFRAMES["15m"]
-    )
-
-    print("Adding higher timeframe context...")
-
-    df = add_market_context(df)
-
-    print("Finding TREND signals...")
-
-    candidates = find_candidates(df)
-
-    print(
-        "RAW TREND CANDIDATES:",
-        len(candidates)
-    )
-
-    selected = select_candidates(
+    development_trades = run_candidates(
         df,
-        candidates
+        development_candidates,
+        "DEVELOPMENT"
     )
 
-    print(
-        "SELECTED NON-OVERLAPPING:",
-        len(selected)
-    )
-
-    results = run_backtest(
+    oos_trades = run_candidates(
         df,
-        selected
+        oos_candidates,
+        "OUT_OF_SAMPLE"
     )
 
-    if results.empty:
+    # ----------------------------------
+    # DEVELOPMENT
+    # ----------------------------------
 
-        print("NO COMPLETED TRADES")
-
-        return
-
-    # --------------------------------------
-    # OVERALL
-    # --------------------------------------
-
-    print_metrics(
-        "OVERALL TREND - FAST_BE",
-        results
+    print_summary(
+        "FIRST 70% - DEVELOPMENT",
+        development_trades
     )
 
-    # --------------------------------------
-    # BUY / SELL
-    # --------------------------------------
-
-    print("\n========== BY DIRECTION ==========")
-
-    print_breakdown(
-        results,
-        "direction",
-        ["BUY", "SELL"]
+    print_direction_report(
+        "DEVELOPMENT BY DIRECTION",
+        development_trades
     )
 
-    # --------------------------------------
-    # QUALITY GROUPS
-    # --------------------------------------
-
-    print("\n========== BY QUALITY SCORE ==========")
-
-    print_breakdown(
-        results,
-        "score_group",
-        ["75-79", "80-84", "85+"]
-    )
-
-    # --------------------------------------
-    # DIRECTION + QUALITY
-    # --------------------------------------
-
-    print("\n========== DIRECTION + QUALITY ==========")
-
-    for direction in ["BUY", "SELL"]:
-
-        part = results[
-            results["direction"] == direction
-        ]
-
-        print("\nDIRECTION:", direction)
-
-        print_breakdown(
-            part,
-            "score_group",
-            ["75-79", "80-84", "85+"]
-        )
-
-    # --------------------------------------
-    # EXIT REASONS
-    # --------------------------------------
-
-    print("\n========== EXIT REASONS ==========")
-
-    print(
-        results["exit_reason"].value_counts()
-    )
-
-    # --------------------------------------
-    # TARGET HITS
-    # --------------------------------------
-
-    print("\n========== TARGET HITS ==========")
-
-    for k in range(1, 5):
-
-        print(
-            f"TP{k}:",
-            int(results[f"tp{k}_hit"].sum())
-        )
-
-    # --------------------------------------
+    # ----------------------------------
     # OUT OF SAMPLE
-    # --------------------------------------
+    # ----------------------------------
 
-    print_time_split(results)
+    print_summary(
+        "LAST 30% - OUT OF SAMPLE",
+        oos_trades
+    )
 
-    # --------------------------------------
-    # SAVE
-    # --------------------------------------
+    print_direction_report(
+        "OUT OF SAMPLE BY DIRECTION",
+        oos_trades
+    )
 
-    results.to_csv(
+    # ----------------------------------
+    # ALL TRADES
+    # ----------------------------------
+
+    all_trades = (
+        development_trades + oos_trades
+    )
+
+    print_summary(
+        "ALL V6 TRADES",
+        all_trades
+    )
+
+    print_exit_report(all_trades)
+    print_target_report(all_trades)
+
+    # ----------------------------------
+    # SAVE CSV
+    # ----------------------------------
+
+    result_df = pd.DataFrame(all_trades)
+
+    result_df.to_csv(
         OUTPUT_FILE,
-        index=False,
-        encoding="utf-8-sig"
+        index=False
     )
 
     print("\nSAVED:", OUTPUT_FILE)
@@ -791,33 +711,16 @@ def main():
     print("\n========== IMPORTANT ==========")
 
     print("TREND strategy only.")
-
+    print("Minimum score:", MIN_SCORE)
     print("BUY and SELL evaluated separately.")
-
     print("FAST_BE policy.")
-
+    print("Development and OOS selected separately.")
+    print("Incomplete end-of-data trades excluded.")
+    print("Same-candle stop/target ambiguity is conservative.")
     print("COST_PRICE:", COST_PRICE)
-
-    print(
-        "COST_PRICE is currently zero. "
-        "Real trading costs are not included."
-    )
-
-    print(
-        "The last 30 percent is a chronological "
-        "holdout, but parameters were not "
-        "independently optimized on it."
-    )
-
-    print(
-        "Same-candle stop/target ambiguity "
-        "is resolved conservatively."
-    )
-
+    print("Real trading costs must be measured and included.")
     print("Experimental analysis only.")
-
     print("Compare all prices with HivaEx.")
-
     print("No automatic trade execution.")
 
 
