@@ -1,20 +1,32 @@
 
-name: Download Gold 6 Months History
+name: Download and Prepare Gold History
 
 on:
   workflow_dispatch:
 
 jobs:
-  download-history:
+  download-and-prepare:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 20
 
-      - name: Download 15 minute candles
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python packages
+        run: |
+          pip install pandas
+
+      - name: Download 15m history
         run: |
           npx --yes dukascopy-node \
             -i xauusd \
@@ -27,7 +39,7 @@ jobs:
             -fn XAUUSD_15m \
             --retries 3
 
-      - name: Download 1 hour candles
+      - name: Download 1h history
         run: |
           npx --yes dukascopy-node \
             -i xauusd \
@@ -40,7 +52,7 @@ jobs:
             -fn XAUUSD_1h \
             --retries 3
 
-      - name: Download 4 hour candles
+      - name: Download 4h history
         run: |
           npx --yes dukascopy-node \
             -i xauusd \
@@ -53,10 +65,14 @@ jobs:
             -fn XAUUSD_4h \
             --retries 3
 
-      - name: Upload historical data
+      - name: Prepare Gold AI data
+        run: |
+          python prepare_dukascopy.py
+
+      - name: Upload prepared data
         uses: actions/upload-artifact@v4
         with:
-          name: GOLD-6-MONTHS
-          path: download/*.csv
+          name: GOLD-AI-HISTORY
+          path: data/*.csv
           if-no-files-found: error
           retention-days: 30
