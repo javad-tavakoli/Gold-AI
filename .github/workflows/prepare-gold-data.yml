@@ -1,0 +1,88 @@
+
+import pandas as pd
+from pathlib import Path
+
+SOURCE_DIR = Path("download")
+OUTPUT_DIR = Path("data")
+
+FILES = {
+    "15m": "XAUUSD_15m.csv",
+    "1h": "XAUUSD_1h.csv",
+    "4h": "XAUUSD_4h.csv",
+}
+
+def prepare_file(timeframe, filename):
+    source = SOURCE_DIR / filename
+
+    if not source.exists():
+        raise FileNotFoundError(f"Missing file: {source}")
+
+    df = pd.read_csv(source)
+
+    required = ["timestamp", "open", "high", "low", "close"]
+
+    for col in required:
+        if col not in df.columns:
+            raise ValueError(f"Missing column: {col}")
+
+    # Dukascopy timestamps are milliseconds
+    df["openTime"] = pd.to_datetime(
+        pd.to_numeric(df["timestamp"], errors="coerce"),
+        unit="ms",
+        utc=True
+    )
+
+    for col in ["open", "high", "low", "close"]:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+
+    df["tickVolume"] = pd.to_numeric(
+        df.get("volume", 0),
+        errors="coerce"
+    )
+
+    df = df.dropna(
+        subset=["openTime", "open", "high", "low", "close"]
+    )
+
+    df = df[
+        (df["high"] >= df["low"]) &
+        (df["high"] >= df["open"]) &
+        (df["high"] >= df["close"]) &
+        (df["low"] <= df["open"]) &
+        (df["low"] <= df["close"])
+    ]
+
+    df = df[
+        ["openTime", "open", "high", "low", "close", "tickVolume"]
+    ]
+
+    df = df.drop_duplicates(
+        subset=["openTime"],
+        keep="last"
+    )
+
+    df = df.sort_values("openTime").reset_index(drop=True)
+
+    OUTPUT_DIR.mkdir(exist_ok=True)
+
+    output = OUTPUT_DIR / f"XAUUSD_{timeframe}.csv"
+    df.to_csv(output, index=False)
+
+    print("\nTIMEFRAME:", timeframe)
+    print("CANDLES:", len(df))
+    print("FIRST:", df["openTime"].iloc[0])
+    print("LAST:", df["openTime"].iloc[-1])
+    print("SAVED:", output)
+
+
+def main():
+    print("========== GOLD AI DATA PREPARATION ==========")
+
+    for timeframe, filename in FILES.items():
+        prepare_file(timeframe, filename)
+
+    print("\nPREPARATION COMPLETED")
+
+
+if __name__ == "__main__":
+    main()
