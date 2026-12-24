@@ -15,7 +15,7 @@ from sklearn.metrics import (
 )
 
 # ==========================================
-# GOLD AI V7 - RANDOM FOREST TRAINER
+# GOLD AI V7 - MODEL DIAGNOSTICS
 # ==========================================
 
 DATA_FILE = Path("data/gold_ai_ml_dataset.csv")
@@ -42,12 +42,42 @@ FEATURES = [
     "direction_value"
 ]
 
-THRESHOLDS = [0.55, 0.60, 0.65]
+THRESHOLDS = [0.50, 0.55, 0.60, 0.65, 0.70]
+
+
+def evaluate_group(part, threshold):
+
+    if len(part) == 0:
+        return {}
+
+    selected = part[
+        part["win_probability"] >= threshold
+    ]
+
+    count = len(selected)
+
+    wins = int(selected["target"].sum())
+
+    precision = (
+        wins / count * 100
+        if count else 0
+    )
+
+    return {
+        "samples": int(len(part)),
+        "signals": int(count),
+        "wins": wins,
+        "losses": int(count - wins),
+        "precision_percent": round(precision, 2),
+        "coverage_percent": round(
+            count / len(part) * 100, 2
+        )
+    }
 
 
 def main():
 
-    print("\n========== GOLD AI V7 ML TRAINER ==========")
+    print("\n========== GOLD AI V7 DIAGNOSTICS ==========")
 
     df = pd.read_csv(DATA_FILE)
 
@@ -58,9 +88,6 @@ def main():
     oos = df[
         df["split"] == "OUT_OF_SAMPLE"
     ].copy()
-
-    if len(development) < 100 or len(oos) < 30:
-        raise ValueError("Not enough training or OOS samples.")
 
     X_train = development[FEATURES].replace(
         [np.inf, -np.inf], np.nan
@@ -73,7 +100,6 @@ def main():
     y_train = development["target"].astype(int)
     y_test = oos["target"].astype(int)
 
-    # مقدارهای گمشده فقط با داده آموزش پر می‌شوند.
     medians = X_train.median()
 
     X_train = X_train.fillna(medians)
@@ -88,8 +114,8 @@ def main():
         n_jobs=-1
     )
 
-    print("Training samples:", len(X_train))
-    print("OOS samples:", len(X_test))
+    print("Training:", len(X_train))
+    print("OOS:", len(X_test))
 
     model.fit(X_train, y_train)
 
@@ -97,23 +123,37 @@ def main():
 
     predictions = (probabilities >= 0.50).astype(int)
 
-    print("\n========== BASELINE OOS ==========")
+    print("\n========== BASELINE ==========")
+
+    majority_accuracy = max(
+        y_test.mean(),
+        1 - y_test.mean()
+    ) * 100
 
     print(
-        "Accuracy:",
+        "Majority class accuracy:",
+        round(majority_accuracy, 2), "%"
+    )
+
+    print(
+        "Model accuracy:",
         round(accuracy_score(y_test, predictions) * 100, 2),
         "%"
     )
 
     print(
         "Precision:",
-        round(precision_score(y_test, predictions, zero_division=0) * 100, 2),
+        round(precision_score(
+            y_test, predictions, zero_division=0
+        ) * 100, 2),
         "%"
     )
 
     print(
         "Recall:",
-        round(recall_score(y_test, predictions, zero_division=0) * 100, 2),
+        round(recall_score(
+            y_test, predictions, zero_division=0
+        ) * 100, 2),
         "%"
     )
 
@@ -129,62 +169,103 @@ def main():
     report = {
         "training_samples": int(len(X_train)),
         "oos_samples": int(len(X_test)),
-        "threshold_results": {}
+        "majority_accuracy": round(
+            majority_accuracy, 2
+        ),
+        "model_accuracy": round(
+            accuracy_score(y_test, predictions) * 100, 2
+        ),
+        "by_direction": {},
+        "threshold_results": {},
+        "feature_importance": {}
     }
 
-    print("\n========== SIGNAL THRESHOLDS ==========")
+    print("\n========== BUY / SELL ANALYSIS ==========")
+
+    for direction in ["BUY", "SELL"]:
+
+        part = results[
+            results["direction"] == direction
+        ]
+
+        print("\n", direction)
+
+        for threshold in THRESHOLDS:
+
+            metrics = evaluate_group(part, threshold)
+
+            print(
+                f"Threshold {threshold:.2f}",
+                "| Samples:", metrics.get("samples", 0),
+                "| Signals:", metrics.get("signals", 0),
+                "| Wins:", metrics.get("wins", 0),
+                "| Precision:",
+                metrics.get("precision_percent", 0),
+                "%"
+            )
+
+        report["by_direction"][direction] = {
+            str(t): evaluate_group(part, t)
+            for t in THRESHOLDS
+        }
+
+    print("\n========== ALL SIGNAL THRESHOLDS ==========")
 
     for threshold in THRESHOLDS:
 
-        selected = probabilities >= threshold
-
-        count = int(selected.sum())
-
-        if count > 0:
-
-            wins = int(y_test.to_numpy()[selected].sum())
-
-            precision = wins / count * 100
-
-        else:
-
-            wins = 0
-            precision = 0.0
-
-        coverage = count / len(y_test) * 100
+        metrics = evaluate_group(results, threshold)
 
         print(
-            f"Threshold {threshold:.2f}"
-            f" | Signals: {count}"
-            f" | Wins: {wins}"
-            f" | Precision: {precision:.2f}%"
-            f" | Coverage: {coverage:.2f}%"
+            f"Threshold {threshold:.2f}",
+            "| Signals:", metrics.get("signals", 0),
+            "| Wins:", metrics.get("wins", 0),
+            "| Losses:", metrics.get("losses", 0),
+            "| Precision:",
+            metrics.get("precision_percent", 0),
+            "%",
+            "| Coverage:",
+            metrics.get("coverage_percent", 0),
+            "%"
         )
 
-        report["threshold_results"][str(threshold)] = {
-            "signals": count,
-            "wins": wins,
-            "precision_percent": round(precision, 2),
-            "coverage_percent": round(coverage, 2)
-        }
+        report["threshold_results"][str(threshold)] = metrics
+
+    print("\n========== FEATURE IMPORTANCE ==========")
+
+    importance = pd.DataFrame({
+        "feature": FEATURES,
+        "importance": model.feature_importances_
+    }).sort_values(
+        "importance",
+        ascending=False
+    )
+
+    for _, row in importance.iterrows():
+
+        print(
+            row["feature"],
+            ":",
+            round(row["importance"], 4)
+        )
+
+        report["feature_importance"][
+            row["feature"]
+        ] = round(float(row["importance"]), 6)
 
     results["selected_55"] = probabilities >= 0.55
     results["selected_60"] = probabilities >= 0.60
     results["selected_65"] = probabilities >= 0.65
 
     MODEL_FILE.parent.mkdir(
-        parents=True,
-        exist_ok=True
-    )
-
-    MODEL_FILE.parent.mkdir(
-        parents=True,
-        exist_ok=True
+        parents=True, exist_ok=True
     )
 
     RESULT_FILE.parent.mkdir(
-        parents=True,
-        exist_ok=True
+        parents=True, exist_ok=True
+    )
+
+    MODEL_FILE.parent.mkdir(
+        parents=True, exist_ok=True
     )
 
     joblib.dump(
@@ -206,11 +287,12 @@ def main():
         encoding="utf-8"
     )
 
-    print("\nMODEL SAVED:", MODEL_FILE)
-    print("OOS RESULTS SAVED:", RESULT_FILE)
-    print("REPORT SAVED:", REPORT_FILE)
+    print("\n========== SAVED ==========")
+    print("MODEL:", MODEL_FILE)
+    print("RESULTS:", RESULT_FILE)
+    print("REPORT:", REPORT_FILE)
 
-    print("\nTraining completed.")
+    print("\nDiagnostics completed.")
 
 
 if __name__ == "__main__":
