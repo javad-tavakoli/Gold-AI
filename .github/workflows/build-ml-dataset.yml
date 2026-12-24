@@ -1,0 +1,36 @@
+
+name: Gold AI ML Dataset Builder
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-dataset:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install libraries
+        run: |
+          python -m pip install --upgrade pip
+          pip install pandas numpy
+
+      - name: Build ML dataset
+        run: python build_ml_dataset.py
+
+      - name: Save dataset artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gold-ai-ml-dataset
+          path: data/gold_ai_ml_dataset.csv
+          if-no-files-found: error
