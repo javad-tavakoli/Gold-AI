@@ -1,5 +1,5 @@
 
-name: Gold AI V10 Backtest Pipeline
+name: Gold AI V11 Backtest Pipeline
 
 on:
   workflow_dispatch:
@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 jobs:
-  build-dataset-and-train:
+  build-dataset-train-and-backtest:
     runs-on: ubuntu-latest
 
     steps:
@@ -25,23 +25,23 @@ jobs:
           python -m pip install --upgrade pip
           pip install pandas numpy scikit-learn joblib
 
-      - name: Build V9 ML dataset
+      - name: Build ML dataset
         run: python build_ml_dataset.py
 
-      - name: Train V9 machine learning model
+      - name: Train V9 ML model
         run: python train_ml_model.py
 
-      - name: Run V10 realistic backtest
-        run: python backtest_ml_v10.py
+      - name: Run V11 backtest
+        run: python backtest_ml_v11.py
 
-      - name: Save Gold AI V10 results
+      - name: Save V11 results
         uses: actions/upload-artifact@v4
         with:
-          name: gold-ai-v10-results
+          name: gold-ai-v11-results
           path: |
             data/gold_ai_ml_dataset.csv
             data/gold_ai_v9_predictions.csv
             data/gold_ai_v9_report.json
-            data/gold_ai_v10_backtest.csv
+            data/gold_ai_v11_backtest.csv
             models/gold_ai_v9_model.joblib
           if-no-files-found: error
