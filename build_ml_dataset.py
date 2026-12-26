@@ -12,7 +12,7 @@ from opportunity_engine import (
 )
 
 # ==========================================
-# GOLD AI V7 - ML DATASET BUILDER
+# GOLD AI V9 - LEAKAGE-AWARE DATASET
 # ==========================================
 
 HORIZON = 16
@@ -71,17 +71,13 @@ def make_features(df, i, signal):
     features = {
 
         "direction": direction,
-
         "score": float(signal["score"]),
-
         "atr": atr,
 
         "body_atr": body / atr,
-
         "range_atr": candle_range / atr,
 
         "upper_wick_ratio": upper_wick / candle_range,
-
         "lower_wick_ratio": lower_wick / candle_range,
 
         "ema20_distance": (
@@ -136,6 +132,9 @@ def evaluate_future(df, i, direction):
 
     entry_index = i + 1
 
+    if entry_index >= len(df):
+        return None, None, None
+
     entry = float(df.iloc[entry_index]["open"])
 
     atr = float(df.iloc[i]["atr"])
@@ -154,6 +153,9 @@ def evaluate_future(df, i, direction):
 
     last_index = entry_index + HORIZON - 1
 
+    if last_index >= len(df):
+        return None, None, None
+
     for j in range(entry_index, last_index + 1):
 
         row = df.iloc[j]
@@ -168,24 +170,21 @@ def evaluate_future(df, i, direction):
             stop_hit = row["high"] >= stop
             target_hit = row["low"] <= target
 
-        # محافظه‌کارانه:
         # اگر هر دو در یک کندل لمس شوند، ضرر ثبت می‌شود.
 
         if stop_hit:
-            return 0
+            return 0, df.iloc[j]["openTime"], "STOP"
 
         if target_hit:
-            return 1
+            return 1, df.iloc[j]["openTime"], "TARGET"
 
-    # معاملات بدون برخورد به هدف یا حد ضرر
-    # فعلاً از آموزش حذف می‌شوند.
-
-    return None
+    # معامله حل‌نشده: زمان پایان افق ثبت می‌شود.
+    return None, df.iloc[last_index]["openTime"], "UNRESOLVED"
 
 
 def main():
 
-    print("\n========== GOLD AI V7 ==========")
+    print("\n========== GOLD AI V9 DATASET ==========")
 
     df = prepare_data()
 
@@ -195,11 +194,33 @@ def main():
         total_candles * DEVELOPMENT_RATIO
     )
 
-    print("TOTAL CANDLES:", total_candles)
+    split_time = df.iloc[split_index]["openTime"]
 
-    print("SPLIT TIME:", df.iloc[split_index]["openTime"])
+    print("TOTAL CANDLES:", total_candles)
+    print("SPLIT TIME:", split_time)
+
+    # بررسی فاصله زمانی کندل‌ها
+    gaps = df["openTime"].diff().dropna()
+
+    expected_gap = pd.Timedelta(minutes=15)
+
+    abnormal_gaps = gaps[gaps != expected_gap]
+
+    print("EXPECTED CANDLE GAP:", expected_gap)
+    print("ABNORMAL GAPS:", len(abnormal_gaps))
+
+    if len(abnormal_gaps):
+        print("WARNING: Missing or irregular candles detected.")
+        print("LARGEST GAP:", gaps.max())
 
     records = []
+
+    counts = {
+        "WIN": 0,
+        "LOSS": 0,
+        "UNRESOLVED": 0,
+        "INVALID": 0
+    }
 
     last_index = total_candles - HORIZON - 2
 
@@ -218,41 +239,49 @@ def main():
         if direction not in ["BUY", "SELL"]:
             continue
 
-        # ویژگی‌ها فقط از اطلاعات زمان سیگنال
-
         features = make_features(df, i, signal)
 
         if features is None:
+            counts["INVALID"] += 1
             continue
 
-        # دوره توسعه نباید به بخش آزمون وارد شود.
-
-        if i < split_index:
-
-            if i + HORIZON >= split_index:
-                continue
-
-            split = "DEVELOPMENT"
-
-        else:
-
-            split = "OUT_OF_SAMPLE"
-
-        label = evaluate_future(
+        label, label_end_time, outcome = evaluate_future(
             df, i, direction
         )
 
+        if outcome is None:
+            counts["INVALID"] += 1
+            continue
+
+        counts[outcome if outcome != "TARGET" else "WIN"] += 1
+
+        if outcome == "STOP":
+            counts["LOSS"] += 0
+
+        # نمونه حل‌نشده وارد آموزش نمی‌شود.
         if label is None:
             continue
 
+        decision_time = df.iloc[i]["decision_time"]
+
+        split = (
+            "DEVELOPMENT"
+            if i < split_index
+            else "OUT_OF_SAMPLE"
+        )
+
+        # هیچ برچسب توسعه‌ای نباید وارد بازه آزمون شود.
+        if (
+            split == "DEVELOPMENT"
+            and label_end_time >= split_time
+        ):
+            continue
+
         record = {
-
-            "time": df.iloc[i]["decision_time"],
-
+            "time": decision_time,
+            "label_end_time": label_end_time,
             "split": split,
-
             **features,
-
             "target": label
         }
 
@@ -261,16 +290,21 @@ def main():
     result = pd.DataFrame(records)
 
     if result.empty:
-
-        print("ERROR: No training samples found.")
-        return
+        raise ValueError("No valid dataset samples found.")
 
     result.to_csv(
         OUTPUT_FILE,
         index=False
     )
 
-    print("\n========== DATASET SUMMARY ==========")
+    print("\n========== LABEL SUMMARY ==========")
+
+    print("WINS:", counts["WIN"])
+    print("LOSSES:", counts["LOSS"])
+    print("UNRESOLVED:", counts["UNRESOLVED"])
+    print("INVALID:", counts["INVALID"])
+
+    print("\n========== FINAL DATASET ==========")
 
     print("TOTAL SAMPLES:", len(result))
 
@@ -281,15 +315,12 @@ def main():
         print("\n", split)
 
         print("SAMPLES:", len(part))
-
-        print("WIN LABELS:", int((part["target"] == 1).sum()))
-
-        print("LOSS LABELS:", int((part["target"] == 0).sum()))
+        print("WINS:", int(part["target"].sum()))
+        print("LOSSES:", int((part["target"] == 0).sum()))
 
         if len(part):
-
             print(
-                "WIN LABEL RATE:",
+                "WIN RATE:",
                 round(part["target"].mean() * 100, 2),
                 "%"
             )
@@ -305,15 +336,12 @@ def main():
                 print(
                     direction,
                     "| Samples:", len(sub),
-                    "| Win labels:",
-                    int(sub["target"].sum())
+                    "| Wins:", int(sub["target"].sum())
                 )
 
     print("\nSAVED:", OUTPUT_FILE)
-
-    print("\nDataset building completed.")
+    print("\nV9 DATASET BUILD COMPLETED.")
 
 
 if __name__ == "__main__":
-
     main()
