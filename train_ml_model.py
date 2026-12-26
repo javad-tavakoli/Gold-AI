@@ -14,13 +14,14 @@ from sklearn.metrics import (
 )
 
 # ==========================================
-# GOLD AI V8 - WALK FORWARD VALIDATION
+# GOLD AI V9 - PURGED WALK FORWARD
 # ==========================================
 
 DATA_FILE = Path("data/gold_ai_ml_dataset.csv")
-MODEL_FILE = Path("models/gold_ai_v8_model.joblib")
-RESULT_FILE = Path("data/gold_ai_v8_predictions.csv")
-REPORT_FILE = Path("data/gold_ai_v8_report.json")
+
+MODEL_FILE = Path("models/gold_ai_v9_model.joblib")
+RESULT_FILE = Path("data/gold_ai_v9_predictions.csv")
+REPORT_FILE = Path("data/gold_ai_v9_report.json")
 
 FEATURES = [
     "score",
@@ -43,16 +44,18 @@ FEATURES = [
 
 THRESHOLDS = [0.50, 0.55, 0.60, 0.65, 0.70]
 
-# سه مرحله آزمون زمانی
 FOLDS = [
     (0.50, 0.65),
     (0.65, 0.80),
     (0.80, 1.00)
 ]
 
-# فاصله محافظه‌کارانه برای جلوگیری از هم‌پوشانی برچسب‌ها
-PURGE_HOURS = 4
+# هزینه فعلاً صفر است؛ بعداً باید با هزینه واقعی HivaEx جایگزین شود.
+COST_R = 0.0
 
+# ==========================================
+# MODEL
+# ==========================================
 
 def create_model():
 
@@ -66,6 +69,87 @@ def create_model():
     )
 
 
+# ==========================================
+# DATA VALIDATION
+# ==========================================
+
+def load_dataset():
+
+    if not DATA_FILE.exists():
+        raise FileNotFoundError(
+            f"Dataset not found: {DATA_FILE}"
+        )
+
+    df = pd.read_csv(DATA_FILE)
+
+    required = FEATURES + [
+        "time",
+        "label_end_time",
+        "direction",
+        "target",
+        "split"
+    ]
+
+    missing = [
+        col for col in required
+        if col not in df.columns
+    ]
+
+    if missing:
+        raise ValueError(
+            f"Missing required columns: {missing}"
+        )
+
+    df["time"] = pd.to_datetime(
+        df["time"], utc=True, errors="coerce"
+    )
+
+    df["label_end_time"] = pd.to_datetime(
+        df["label_end_time"], utc=True, errors="coerce"
+    )
+
+    df["target"] = pd.to_numeric(
+        df["target"], errors="coerce"
+    )
+
+    df = df.dropna(
+        subset=[
+            "time",
+            "label_end_time",
+            "target",
+            "direction"
+        ]
+    ).copy()
+
+    df = df[
+        df["target"].isin([0, 1])
+    ].copy()
+
+    df = df[
+        df["direction"].isin(["BUY", "SELL"])
+    ].copy()
+
+    # برچسب نباید قبل از زمان تصمیم پایان یافته باشد.
+    invalid_time = (
+        df["label_end_time"] < df["time"]
+    )
+
+    if invalid_time.any():
+        raise ValueError(
+            "Invalid label_end_time detected."
+        )
+
+    df = df.sort_values(
+        "time"
+    ).reset_index(drop=True)
+
+    return df
+
+
+# ==========================================
+# FEATURES
+# ==========================================
+
 def prepare_features(train, test):
 
     X_train = train[FEATURES].replace(
@@ -78,64 +162,141 @@ def prepare_features(train, test):
 
     medians = X_train.median()
 
+    if medians.isna().any():
+        raise ValueError(
+            "Some features contain only missing values."
+        )
+
     X_train = X_train.fillna(medians)
     X_test = X_test.fillna(medians)
 
     return X_train, X_test, medians
 
 
-def evaluate(part, threshold):
+# ==========================================
+# PERFORMANCE METRICS
+# ==========================================
+
+def calculate_trade_metrics(part):
 
     if len(part) == 0:
+
         return {
-            "samples": 0,
             "signals": 0,
             "wins": 0,
-            "precision": None
+            "losses": 0,
+            "win_rate": None,
+            "net_r": 0.0,
+            "average_r": None,
+            "max_drawdown_r": 0.0,
+            "profit_factor": None
         }
+
+    # در این دیتاست:
+    # برد = +1R
+    # باخت = -1R
+    # هزینه معاملاتی از نتیجه کم می‌شود.
+
+    returns = np.where(
+        part["target"].to_numpy() == 1,
+        1.0,
+        -1.0
+    )
+
+    returns = returns - COST_R
+
+    equity = np.cumsum(returns)
+
+    running_peak = np.maximum.accumulate(
+        np.maximum(equity, 0)
+    )
+
+    drawdown = running_peak - equity
+
+    gross_profit = returns[
+        returns > 0
+    ].sum()
+
+    gross_loss = abs(
+        returns[returns < 0].sum()
+    )
+
+    profit_factor = (
+        gross_profit / gross_loss
+        if gross_loss > 0
+        else None
+    )
+
+    wins = int(
+        (part["target"] == 1).sum()
+    )
+
+    losses = int(
+        (part["target"] == 0).sum()
+    )
+
+    return {
+        "signals": int(len(part)),
+        "wins": wins,
+        "losses": losses,
+        "win_rate": round(
+            wins / len(part) * 100, 2
+        ),
+        "net_r": round(
+            float(returns.sum()), 2
+        ),
+        "average_r": round(
+            float(returns.mean()), 4
+        ),
+        "max_drawdown_r": round(
+            float(drawdown.max()), 2
+        ),
+        "profit_factor": (
+            round(float(profit_factor), 3)
+            if profit_factor is not None
+            else None
+        )
+    }
+
+
+def evaluate(part, threshold):
 
     selected = part[
         part["probability"] >= threshold
     ]
 
-    count = len(selected)
-    wins = int(selected["target"].sum())
+    metrics = calculate_trade_metrics(selected)
 
-    precision = (
-        wins / count * 100
-        if count else None
-    )
+    metrics["samples"] = int(len(part))
 
-    return {
-        "samples": int(len(part)),
-        "signals": int(count),
-        "wins": wins,
-        "losses": int(count - wins),
-        "precision": (
-            round(precision, 2)
-            if precision is not None else None
-        ),
-        "coverage": round(
-            count / len(part) * 100, 2
-        )
-    }
+    metrics["coverage"] = round(
+        len(selected) / len(part) * 100, 2
+    ) if len(part) else 0
 
+    return metrics
+
+
+# ==========================================
+# WALK FORWARD
+# ==========================================
 
 def main():
 
-    print("\n========== GOLD AI V8 ==========")
+    print("\n========== GOLD AI V9 ==========")
 
-    df = pd.read_csv(DATA_FILE)
-
-    df["time"] = pd.to_datetime(
-        df["time"], utc=True
-    )
-
-    df = df.sort_values(
-        "time"
-    ).reset_index(drop=True)
+    df = load_dataset()
 
     print("TOTAL SAMPLES:", len(df))
+
+    print(
+        "DEVELOPMENT:",
+        int((df["split"] == "DEVELOPMENT").sum())
+    )
+
+    print(
+        "OUT OF SAMPLE:",
+        int((df["split"] == "OUT_OF_SAMPLE").sum())
+    )
 
     all_predictions = []
     fold_reports = []
@@ -153,24 +314,43 @@ def main():
             test_start_index:test_end_index
         ].copy()
 
+        if test.empty:
+            continue
+
         first_test_time = test["time"].min()
 
-        cutoff_time = (
-            first_test_time
-            - pd.Timedelta(hours=PURGE_HOURS)
-        )
+        # فقط نمونه‌هایی وارد آموزش می‌شوند که
+        # برچسب آن‌ها پیش از شروع آزمون تمام شده باشد.
 
         train = df[
-            df["time"] < cutoff_time
+            (df["time"] < first_test_time)
+            &
+            (df["label_end_time"] < first_test_time)
         ].copy()
 
-        print("\n========== FOLD", fold_number, "==========")
+        print(
+            "\n========== FOLD",
+            fold_number,
+            "=========="
+        )
 
         print("TRAIN:", len(train))
         print("TEST:", len(test))
 
         if len(train) < 100 or len(test) < 20:
-            print("FOLD SKIPPED: insufficient samples")
+
+            print(
+                "FOLD SKIPPED: insufficient samples"
+            )
+
+            continue
+
+        if train["target"].nunique() < 2:
+
+            print(
+                "FOLD SKIPPED: only one training class"
+            )
+
             continue
 
         X_train, X_test, medians = prepare_features(
@@ -182,13 +362,18 @@ def main():
 
         model = create_model()
 
-        model.fit(X_train, y_train)
+        model.fit(
+            X_train,
+            y_train
+        )
 
         probabilities = model.predict_proba(
             X_test
         )[:, 1]
 
-        predictions = (probabilities >= 0.50).astype(int)
+        predictions = (
+            probabilities >= 0.50
+        ).astype(int)
 
         accuracy = accuracy_score(
             y_test, predictions
@@ -206,19 +391,40 @@ def main():
             zero_division=0
         ) * 100
 
-        print("ACCURACY:", round(accuracy, 2), "%")
-        print("PRECISION:", round(precision, 2), "%")
-        print("RECALL:", round(recall, 2), "%")
+        print(
+            "ACCURACY:",
+            round(accuracy, 2),
+            "%"
+        )
+
+        print(
+            "PRECISION:",
+            round(precision, 2),
+            "%"
+        )
+
+        print(
+            "RECALL:",
+            round(recall, 2),
+            "%"
+        )
 
         fold_result = test[
-            ["time", "direction", "target"]
+            [
+                "time",
+                "label_end_time",
+                "direction",
+                "target"
+            ]
         ].copy()
 
         fold_result["probability"] = probabilities
         fold_result["prediction"] = predictions
         fold_result["fold"] = fold_number
 
-        all_predictions.append(fold_result)
+        all_predictions.append(
+            fold_result
+        )
 
         fold_report = {
             "fold": fold_number,
@@ -231,6 +437,10 @@ def main():
             "thresholds": {}
         }
 
+        # ==================================
+        # BUY / SELL
+        # ==================================
+
         print("\n--- BUY / SELL ---")
 
         for direction in ["BUY", "SELL"]:
@@ -239,73 +449,107 @@ def main():
                 fold_result["direction"] == direction
             ]
 
+            metrics = calculate_trade_metrics(
+                part
+            )
+
             print(
                 direction,
                 "| Samples:", len(part),
-                "| Win rate:",
-                round(part["target"].mean() * 100, 2)
-                if len(part) else 0,
-                "%"
+                "| Win rate:", metrics["win_rate"],
+                "| Net R:", metrics["net_r"]
             )
 
-            fold_report["directions"][direction] = {
-                "samples": int(len(part)),
-                "win_rate": round(
-                    part["target"].mean() * 100, 2
-                ) if len(part) else None
-            }
+            fold_report["directions"][
+                direction
+            ] = metrics
+
+        # ==================================
+        # THRESHOLDS
+        # ==================================
 
         print("\n--- THRESHOLDS ---")
 
         for threshold in THRESHOLDS:
 
             metrics = evaluate(
-                fold_result, threshold
+                fold_result,
+                threshold
             )
 
             print(
                 threshold,
                 "| Signals:", metrics["signals"],
                 "| Wins:", metrics["wins"],
-                "| Precision:", metrics["precision"],
-                "| Coverage:", metrics.get("coverage", 0)
+                "| Precision:", metrics["win_rate"],
+                "| Net R:", metrics["net_r"],
+                "| PF:", metrics["profit_factor"],
+                "| DD:", metrics["max_drawdown_r"],
+                "| Coverage:", metrics["coverage"]
             )
 
             fold_report["thresholds"][
                 str(threshold)
             ] = metrics
 
-        fold_reports.append(fold_report)
+        fold_reports.append(
+            fold_report
+        )
 
     if not all_predictions:
-        raise ValueError("No valid walk-forward folds.")
+
+        raise ValueError(
+            "No valid walk-forward folds."
+        )
 
     predictions_df = pd.concat(
         all_predictions,
         ignore_index=True
     )
 
-    print("\n========== COMBINED WALK FORWARD ==========")
+    predictions_df = predictions_df.sort_values(
+        "time"
+    ).reset_index(drop=True)
+
+    # ======================================
+    # COMBINED RESULTS
+    # ======================================
+
+    print(
+        "\n========== COMBINED WALK FORWARD =========="
+    )
 
     combined_report = {}
 
     for threshold in THRESHOLDS:
 
         metrics = evaluate(
-            predictions_df, threshold
+            predictions_df,
+            threshold
         )
 
         print(
             "THRESHOLD:", threshold,
             "| SIGNALS:", metrics["signals"],
             "| WINS:", metrics["wins"],
-            "| PRECISION:", metrics["precision"],
-            "| COVERAGE:", metrics.get("coverage", 0)
+            "| WIN RATE:", metrics["win_rate"],
+            "| NET R:", metrics["net_r"],
+            "| PF:", metrics["profit_factor"],
+            "| DD:", metrics["max_drawdown_r"],
+            "| COVERAGE:", metrics["coverage"]
         )
 
-        combined_report[str(threshold)] = metrics
+        combined_report[
+            str(threshold)
+        ] = metrics
 
-    print("\n========== BUY / SELL COMBINED ==========")
+    # ======================================
+    # DIRECTION + THRESHOLD
+    # ======================================
+
+    print(
+        "\n========== BUY / SELL COMBINED =========="
+    )
 
     direction_report = {}
 
@@ -321,47 +565,86 @@ def main():
 
         for threshold in THRESHOLDS:
 
-            metrics = evaluate(part, threshold)
+            metrics = evaluate(
+                part,
+                threshold
+            )
 
             print(
                 threshold,
                 "| Signals:", metrics["signals"],
-                "| Wins:", metrics["wins"],
-                "| Precision:", metrics["precision"]
+                "| Win rate:", metrics["win_rate"],
+                "| Net R:", metrics["net_r"],
+                "| PF:", metrics["profit_factor"],
+                "| DD:", metrics["max_drawdown_r"]
             )
 
             direction_report[direction][
                 str(threshold)
             ] = metrics
 
-    # مدل نهایی برای نگهداری آزمایشی
-    # این مدل برای معامله واقعی تأیید نشده است.
+    # ======================================
+    # FINAL MODEL
+    # ======================================
 
-    X_all = df[FEATURES].replace(
+    # مدل نهایی فقط روی DEVELOPMENT آموزش می‌بیند.
+    # داده OOS وارد مدل نهایی نمی‌شود.
+
+    final_train = df[
+        df["split"] == "DEVELOPMENT"
+    ].copy()
+
+    if len(final_train) < 100:
+
+        raise ValueError(
+            "Not enough development samples for final model."
+        )
+
+    X_final = final_train[FEATURES].replace(
         [np.inf, -np.inf], np.nan
     )
 
-    medians = X_all.median()
-    X_all = X_all.fillna(medians)
+    final_medians = X_final.median()
+
+    if final_medians.isna().any():
+
+        raise ValueError(
+            "Invalid feature medians."
+        )
+
+    X_final = X_final.fillna(
+        final_medians
+    )
 
     final_model = create_model()
 
     final_model.fit(
-        X_all,
-        df["target"].astype(int)
+        X_final,
+        final_train["target"].astype(int)
     )
 
     MODEL_FILE.parent.mkdir(
-        parents=True, exist_ok=True
+        parents=True,
+        exist_ok=True
     )
 
     joblib.dump(
         {
             "model": final_model,
             "features": FEATURES,
-            "medians": medians.to_dict()
+            "medians": final_medians.to_dict(),
+            "version": "V9"
         },
         MODEL_FILE
+    )
+
+    # ======================================
+    # SAVE RESULTS
+    # ======================================
+
+    RESULT_FILE.parent.mkdir(
+        parents=True,
+        exist_ok=True
     )
 
     predictions_df.to_csv(
@@ -370,28 +653,36 @@ def main():
     )
 
     report = {
+        "version": "V9",
         "total_samples": int(total),
         "folds": fold_reports,
         "combined_thresholds": combined_report,
         "combined_directions": direction_report,
+        "cost_r": COST_R,
         "warning": (
             "Experimental validation only. "
-            "Not approved for live trading."
+            "Binary labels assume +1R win and -1R loss. "
+            "No live trading approval."
         )
     }
 
     REPORT_FILE.write_text(
-        json.dumps(report, indent=2),
+        json.dumps(
+            report,
+            indent=2
+        ),
         encoding="utf-8"
     )
 
     print("\n========== SAVED ==========")
+
     print("MODEL:", MODEL_FILE)
     print("PREDICTIONS:", RESULT_FILE)
     print("REPORT:", REPORT_FILE)
 
-    print("\nV8 COMPLETED.")
+    print("\nGOLD AI V9 COMPLETED.")
 
 
 if __name__ == "__main__":
+
     main()
