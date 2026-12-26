@@ -31,6 +31,9 @@ jobs:
       - name: Train V9 ML model
         run: python train_ml_model.py
 
+      - name: Generate latest Gold AI signal
+        run: python gold_ai_signal.py
+
       - name: Run V11 backtest
         run: python backtest_ml_v11.py
 
